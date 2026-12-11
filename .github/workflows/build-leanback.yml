@@ -24,8 +24,18 @@ jobs:
 
       - name: Install Android SDK packages
         run: |
-          sdkmanager --licenses > /dev/null || true
+          yes | sdkmanager --licenses > /dev/null || true
           sdkmanager "platforms;android-36" "build-tools;37.0.0" || sdkmanager "platforms;android-36"
+
+      - name: Download player AARs (not in upstream git)
+        run: |
+          # FongMi/TV does not version lib-*.aar; fetch the set committed
+          # in ctowl2018/NewTV2 (unified libffmpeg generation).
+          base=https://raw.githubusercontent.com/ctowl2018/NewTV2/main/app/libs
+          for f in hiddenapibypass.aar lib-common-release.aar lib-container-release.aar lib-database-release.aar lib-datasource-okhttp-release.aar lib-datasource-release.aar lib-datasource-rtmp-release.aar lib-decoder-ffmpeg-release.aar lib-decoder-mpegh-release.aar lib-decoder-release.aar lib-effect-release.aar lib-exoplayer-dash-release.aar lib-exoplayer-hls-release.aar lib-exoplayer-release.aar lib-exoplayer-rtsp-release.aar lib-exoplayer-smoothstreaming-release.aar lib-extractor-release.aar lib-mpvplayer-release.aar lib-session-release.aar lib-ui-danmaku-release.aar lib-ui-release.aar; do
+            curl -fL -o "app/libs/$f" "$base/$f"
+          done
+          ls -lh app/libs
 
       - name: Create keystore and local.properties
         env:
