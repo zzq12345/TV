@@ -1,0 +1,73 @@
+name: Build leanback APK (custom)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;37.0.0" || sdkmanager "platforms;android-36"
+
+      - name: Create keystore and local.properties
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+        run: |
+          # Public fork: never use a known default password and never
+          # upload the keystore as an artifact (anyone could download it).
+          # Without KEYSTORE_BASE64/STORE_PASSWORD secrets, each run signs
+          # with a fresh throwaway key, so updating requires backup +
+          # uninstall + reinstall. Set those two secrets for a stable
+          # signature across builds.
+          PASS="${STORE_PASSWORD:-$(openssl rand -hex 16)}"
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > custom-release.keystore
+          elif [ ! -f custom-release.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore custom-release.keystore \
+              -alias custom \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass "$PASS" -keypass "$PASS" \
+              -dname "CN=Custom, OU=Custom, O=Custom, L=Taipei, ST=Taipei, C=TW"
+          fi
+          cat > local.properties <<EOF
+          sdk.dir=$ANDROID_SDK_ROOT
+          storeFile=custom-release.keystore
+          keyAlias=custom
+          storePassword=$PASS
+          keyPassword=$PASS
+          EOF
+          ls -lh custom-release.keystore local.properties
+
+      - name: Build leanback release APK
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleLeanbackRelease --no-daemon --stacktrace
+
+      - name: List APKs
+        run: |
+          find app/build/outputs/apk -name "*.apk" -print -exec ls -lh {} \; -exec sha256sum {} \;
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: leanback-5.9.3-custom-apk
+          path: app/build/outputs/apk/leanback/release/*.apk
+          if-no-files-found: error
