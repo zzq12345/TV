@@ -2,8 +2,8 @@
 agp = "9.5.3"
 python = "17.2.0"
 minSdk = "24"
-targetSdk = "36"
-compileSdk = "36"
+targetSdk = "37"
+compileSdk = "37"
 buildTools = "37.0.0"
 
 room = "2.8.5"
