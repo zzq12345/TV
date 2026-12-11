@@ -61,7 +61,7 @@ jobs:
           fi
           cat > local.properties <<EOF
           sdk.dir=$ANDROID_SDK_ROOT
-          storeFile=custom-release.keystore
+          storeFile=../custom-release.keystore
           keyAlias=custom
           storePassword=$PASS
           keyPassword=$PASS
