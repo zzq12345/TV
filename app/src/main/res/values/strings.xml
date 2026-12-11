@@ -274,6 +274,28 @@
     <string name="setting_auto">Auto</string>
     <string name="setting_custom">Custom</string>
     <string name="setting_size">Image size</string>
+    <string name="setting_personal">Personal settings</string>
+    <string name="setting_episode">Episode style</string>
+    <string name="setting_play_speed">Playback speed</string>
+    <string name="setting_press_speed">Long press speed</string>
+    <string name="setting_fullscreen_menu_key">Fullscreen menu key</string>
+    <string name="setting_home_site_lock">Home site lock</string>
+    <string name="setting_small_window_back_key">Small window back key</string>
+    <string name="setting_home_menu_key">Home menu key</string>
+    <string name="setting_aggregated_search">Aggregated search</string>
+    <string name="setting_home_ui">Home UI</string>
+    <string name="setting_home_buttons">Home buttons</string>
+    <string name="setting_home_history">Show site</string>
+    <string name="setting_search_ui">Search UI</string>
+    <string name="setting_remove_advert">AI ad removal</string>
+    <string name="setting_language">Language</string>
+    <string name="setting_thunder_cache">Thunder cache</string>
+    <string name="setting_reset_app">Reset app</string>
+    <string name="setting_reset_app_title">Reset app?</string>
+    <string name="setting_reset_app_message">All app data will be reset and the app will close.</string>
+    <string name="setting_display">Display</string>
+    <string name="setting_language_restart">Language takes effect after restart.</string>
+    <string name="setting_home_buttons_restart">Takes effect the next time Home is opened.</string>
     <string name="setting_doh">DoH</string>
     <string name="setting_proxy">Proxy</string>
     <string name="setting_cache">Cache</string>
@@ -480,6 +502,56 @@
         <item>Medium</item>
         <item>Large</item>
         <item>Extra</item>
+    </string-array>
+
+    <string-array name="select_episode">
+        <item>Single line</item>
+        <item>Multi-line</item>
+    </string-array>
+
+    <string-array name="select_fullscreen_menu_key">
+        <item>Controls</item>
+        <item>Episodes</item>
+    </string-array>
+
+    <string-array name="select_small_window_back_key">
+        <item>Back</item>
+        <item>Move focus</item>
+    </string-array>
+
+    <string-array name="select_home_menu_key">
+        <item>Options popup</item>
+        <item>Switch site</item>
+        <item>Switch line</item>
+        <item>Live page</item>
+        <item>History page</item>
+        <item>Search page</item>
+        <item>Push page</item>
+        <item>Cast page</item>
+        <item>Favorites page</item>
+        <item>Settings page</item>
+    </string-array>
+
+    <string-array name="select_home_ui">
+        <item>Simple style</item>
+        <item>TVBox style</item>
+    </string-array>
+
+    <string-array name="select_search_ui">
+        <item>Horizontal</item>
+        <item>Vertical</item>
+    </string-array>
+
+    <string-array name="select_language">
+        <item>English</item>
+        <item>Simplified Chinese</item>
+        <item>Traditional Chinese</item>
+    </string-array>
+
+    <string-array name="select_display">
+        <item>Default</item>
+        <item>Simple</item>
+        <item>Full</item>
     </string-array>
 
     <string-array name="select_scale">

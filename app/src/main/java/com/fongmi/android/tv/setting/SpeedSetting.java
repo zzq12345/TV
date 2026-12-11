@@ -44,11 +44,15 @@ public class SpeedSetting {
     }
 
     public static float getLongPress() {
-        return clampLongPress(Prefers.getFloat("speed_long_press", Prefers.getFloat("speed", LONG_PRESS)));
+        // Personal setting "press_speed" (OKTV default 3.0) is the fallback
+        // when no per-session long-press speed was stored.
+        return clampLongPress(Prefers.getFloat("speed_long_press", CustomSetting.getPressSpeed()));
     }
 
     public static void putLongPress(float speed) {
-        Prefers.put("speed_long_press", clampLongPress(speed));
+        float value = clampLongPress(speed);
+        Prefers.put("speed_long_press", value);
+        Prefers.put("press_speed", value);
     }
 
     public static boolean isSkipSilence() {

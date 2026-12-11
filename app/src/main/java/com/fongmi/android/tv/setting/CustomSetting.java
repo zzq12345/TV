@@ -1,0 +1,252 @@
+package com.fongmi.android.tv.setting;
+
+import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.res.Configuration;
+import android.os.Build;
+
+import com.github.catvod.utils.Prefers;
+
+import java.util.Arrays;
+import java.util.Locale;
+
+/**
+ * Personal settings ported from OKTV 5.1.6 ("个性设置").
+ *
+ * Clean re-implementation for FongMi TV 5.9.3: preference keys and defaults
+ * follow the OKTV extraction (see OKTV_5.1.6_个性设置源码/README.md), but
+ * none of the obfuscated OKTV code (r7.g / glide.f) is copied. All
+ * preferences go through {@link Prefers}, the same helper the upstream
+ * Setting / PlayerSetting classes use.
+ *
+ * Items that already existed upstream (size, incognito) delegate to the
+ * upstream classes instead of duplicating their keys.
+ */
+public class CustomSetting {
+
+    public static final int LANGUAGE_ENGLISH = 0;
+    public static final int LANGUAGE_CN = 1;
+    public static final int LANGUAGE_TW = 2;
+
+    public static final float PLAY_SPEED_DEFAULT = 1.0f;
+    public static final float PRESS_SPEED_DEFAULT = 3.0f;
+
+    public static final int EPISODE_SINGLE = 0;
+    public static final int EPISODE_MULTI = 1;
+
+    public static final int HOME_UI_SIMPLE = 0;
+    public static final int HOME_UI_TVBOX = 1;
+
+    public static final int SEARCH_UI_HORIZONTAL = 0;
+    public static final int SEARCH_UI_VERTICAL = 1;
+
+    /** Home function buttons, stored as a comma separated list; empty means all. */
+    public static final String[] HOME_BUTTON_KEYS = {"vod", "live", "search", "keep", "push", "setting"};
+
+    private CustomSetting() {
+    }
+
+    // ---- already upstream: delegate ----
+
+    public static int getSize() {
+        return PlayerSetting.getSize();
+    }
+
+    public static void putSize(int size) {
+        PlayerSetting.putSize(size);
+    }
+
+    public static boolean isIncognito() {
+        return Setting.isIncognito();
+    }
+
+    public static void putIncognito(boolean incognito) {
+        Setting.putIncognito(incognito);
+    }
+
+    // ---- episode style: 0 single line, 1 multi line ----
+
+    public static int getEpisode() {
+        return Math.clamp(Prefers.getInt("episode", EPISODE_MULTI), EPISODE_SINGLE, EPISODE_MULTI);
+    }
+
+    public static void putEpisode(int episode) {
+        Prefers.put("episode", Math.clamp(episode, EPISODE_SINGLE, EPISODE_MULTI));
+    }
+
+    // ---- playback speed ----
+
+    public static float getPlaySpeed() {
+        return SpeedSetting.clamp(Prefers.getFloat("play_speed", PLAY_SPEED_DEFAULT));
+    }
+
+    public static void putPlaySpeed(float speed) {
+        Prefers.put("play_speed", SpeedSetting.clamp(speed));
+    }
+
+    public static float getPressSpeed() {
+        return SpeedSetting.clampLongPress(Prefers.getFloat("press_speed", PRESS_SPEED_DEFAULT));
+    }
+
+    public static void putPressSpeed(float speed) {
+        float value = SpeedSetting.clampLongPress(speed);
+        Prefers.put("press_speed", value);
+        Prefers.put("speed_long_press", value);
+    }
+
+    public static String formatSpeed(float speed) {
+        return String.format(Locale.getDefault(), "%.2f", speed);
+    }
+
+    // ---- fullscreen / small window / home menu keys ----
+
+    public static int getFullscreenMenuKey() {
+        return Math.clamp(Prefers.getInt("fullscreen_menu_key", 0), 0, 1);
+    }
+
+    public static void putFullscreenMenuKey(int key) {
+        Prefers.put("fullscreen_menu_key", Math.clamp(key, 0, 1));
+    }
+
+    public static int getSmallWindowBackKey() {
+        return Math.clamp(Prefers.getInt("small_window_back_key", 0), 0, 1);
+    }
+
+    public static void putSmallWindowBackKey(int key) {
+        Prefers.put("small_window_back_key", Math.clamp(key, 0, 1));
+    }
+
+    public static int getHomeMenuKey() {
+        return Math.clamp(Prefers.getInt("home_menu_key", 0), 0, 9);
+    }
+
+    public static void putHomeMenuKey(int key) {
+        Prefers.put("home_menu_key", Math.clamp(key, 0, 9));
+    }
+
+    // ---- home / search toggles ----
+
+    public static boolean isHomeSiteLock() {
+        return Prefers.getBoolean("home_site_lock", false);
+    }
+
+    public static void putHomeSiteLock(boolean lock) {
+        Prefers.put("home_site_lock", lock);
+    }
+
+    public static boolean isAggregatedSearch() {
+        return Prefers.getBoolean("aggregated_search", false);
+    }
+
+    public static void putAggregatedSearch(boolean aggregated) {
+        Prefers.put("aggregated_search", aggregated);
+    }
+
+    public static int getHomeUi() {
+        return Math.clamp(Prefers.getInt("home_ui", HOME_UI_TVBOX), HOME_UI_SIMPLE, HOME_UI_TVBOX);
+    }
+
+    public static void putHomeUi(int ui) {
+        Prefers.put("home_ui", Math.clamp(ui, HOME_UI_SIMPLE, HOME_UI_TVBOX));
+    }
+
+    public static boolean isHomeHistory() {
+        return Prefers.getBoolean("home_history", true);
+    }
+
+    public static void putHomeHistory(boolean show) {
+        Prefers.put("home_history", show);
+    }
+
+    public static int getSearchUi() {
+        return Math.clamp(Prefers.getInt("search_ui", SEARCH_UI_VERTICAL), SEARCH_UI_HORIZONTAL, SEARCH_UI_VERTICAL);
+    }
+
+    public static void putSearchUi(int ui) {
+        Prefers.put("search_ui", Math.clamp(ui, SEARCH_UI_HORIZONTAL, SEARCH_UI_VERTICAL));
+    }
+
+    public static boolean isRemoveAdvert() {
+        if (!Prefers.getPrefers().contains("remove_advert")) return Setting.isAdblock();
+        return Prefers.getBoolean("remove_advert", true);
+    }
+
+    public static void putRemoveAdvert(boolean remove) {
+        Prefers.put("remove_advert", remove);
+        Setting.putAdblock(remove);
+    }
+
+    // ---- home buttons: comma separated keys, empty = all visible ----
+
+    public static String getHomeButtons() {
+        return Prefers.getString("homeButtons", "");
+    }
+
+    public static void putHomeButtons(String buttons) {
+        Prefers.put("homeButtons", buttons == null ? "" : buttons);
+    }
+
+    public static boolean isHomeButtonEnabled(String key) {
+        String value = getHomeButtons();
+        if (value == null || value.isEmpty()) return true;
+        if ("none".equals(value)) return false;
+        return Arrays.asList(value.split(",")).contains(key);
+    }
+
+    // ---- display mode (OKTV option list was not recoverable; stored only) ----
+
+    public static int getDisplay() {
+        return Math.clamp(Prefers.getInt("display", 0), 0, 2);
+    }
+
+    public static void putDisplay(int display) {
+        Prefers.put("display", Math.clamp(display, 0, 2));
+    }
+
+    // ---- language: 0 English, 1 Simplified Chinese, 2 Traditional Chinese ----
+
+    public static int getLanguage() {
+        int language = Prefers.getInt("language", -1);
+        if (language >= 0) return Math.clamp(language, LANGUAGE_ENGLISH, LANGUAGE_TW);
+        Locale locale = Locale.getDefault();
+        if (!"zh".equals(locale.getLanguage())) return LANGUAGE_ENGLISH;
+        return "CN".equals(locale.getCountry()) ? LANGUAGE_CN : LANGUAGE_TW;
+    }
+
+    public static void putLanguage(int language) {
+        Prefers.put("language", Math.clamp(language, LANGUAGE_ENGLISH, LANGUAGE_TW));
+    }
+
+    public static Locale getLocale() {
+        switch (getLanguage()) {
+            case LANGUAGE_CN:
+                return Locale.SIMPLIFIED_CHINESE;
+            case LANGUAGE_TW:
+                return Locale.TRADITIONAL_CHINESE;
+            default:
+                return Locale.ENGLISH;
+        }
+    }
+
+    /** Wrap a base context with the language chosen in personal settings. */
+    public static Context wrapLocale(Context context) {
+        Locale locale = getLocale();
+        Locale.setDefault(locale);
+        Configuration config = new Configuration(context.getResources().getConfiguration());
+        config.setLocale(locale);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
+            return context.createConfigurationContext(config);
+        }
+        return new ContextWrapper(context);
+    }
+
+    // ---- thunder cache dir ----
+
+    public static String getThunderCacheDir() {
+        return Prefers.getString("thunder_cache_dir", "");
+    }
+
+    public static void putThunderCacheDir(String dir) {
+        Prefers.put("thunder_cache_dir", dir == null ? "" : dir);
+    }
+}

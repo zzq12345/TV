@@ -273,6 +273,28 @@
     <string name="setting_auto">自动</string>
     <string name="setting_custom">自定义</string>
     <string name="setting_size">图片尺寸</string>
+    <string name="setting_personal">个性设置</string>
+    <string name="setting_episode">选集样式</string>
+    <string name="setting_play_speed">播放倍速</string>
+    <string name="setting_press_speed">长按倍速</string>
+    <string name="setting_fullscreen_menu_key">全屏菜单键</string>
+    <string name="setting_home_site_lock">首页源锁定</string>
+    <string name="setting_small_window_back_key">小窗返回键</string>
+    <string name="setting_home_menu_key">首页菜单键</string>
+    <string name="setting_aggregated_search">聚合搜索</string>
+    <string name="setting_home_ui">首页UI</string>
+    <string name="setting_home_buttons">首页按钮</string>
+    <string name="setting_home_history">显示站源</string>
+    <string name="setting_search_ui">搜索UI</string>
+    <string name="setting_remove_advert">AI去广告</string>
+    <string name="setting_language">语言设置</string>
+    <string name="setting_thunder_cache">迅雷缓存</string>
+    <string name="setting_reset_app">重置App</string>
+    <string name="setting_reset_app_title">重置App?</string>
+    <string name="setting_reset_app_message">所有数据将会被重置，App即将被关闭.</string>
+    <string name="setting_display">显示</string>
+    <string name="setting_language_restart">语言将在重启后生效。</string>
+    <string name="setting_home_buttons_restart">返回首页后生效。</string>
     <string name="setting_doh">DoH</string>
     <string name="setting_proxy">Proxy</string>
     <string name="setting_cache">缓存</string>
@@ -461,6 +483,56 @@
         <item>中</item>
         <item>大</item>
         <item>特大</item>
+    </string-array>
+
+    <string-array name="select_episode">
+        <item>单行</item>
+        <item>多行</item>
+    </string-array>
+
+    <string-array name="select_fullscreen_menu_key">
+        <item>控制栏</item>
+        <item>选集</item>
+    </string-array>
+
+    <string-array name="select_small_window_back_key">
+        <item>返回</item>
+        <item>焦点移动</item>
+    </string-array>
+
+    <string-array name="select_home_menu_key">
+        <item>选项弹窗</item>
+        <item>切换站源</item>
+        <item>切换线路</item>
+        <item>直播页面</item>
+        <item>历史页面</item>
+        <item>搜索页面</item>
+        <item>推送页面</item>
+        <item>投屏页面</item>
+        <item>收藏页面</item>
+        <item>设置页面</item>
+    </string-array>
+
+    <string-array name="select_home_ui">
+        <item>简洁风格</item>
+        <item>TVBox风格</item>
+    </string-array>
+
+    <string-array name="select_search_ui">
+        <item>横向</item>
+        <item>纵向</item>
+    </string-array>
+
+    <string-array name="select_language">
+        <item>英文</item>
+        <item>简体中文</item>
+        <item>繁体中文</item>
+    </string-array>
+
+    <string-array name="select_display">
+        <item>默认</item>
+        <item>简洁</item>
+        <item>完整</item>
     </string-array>
 
     <string-array name="select_scale">

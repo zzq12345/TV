@@ -42,6 +42,7 @@ import com.fongmi.android.tv.db.BackupManager;
 import com.fongmi.android.tv.event.CastEvent;
 import com.fongmi.android.tv.event.ConfigEvent;
 import com.fongmi.android.tv.event.RefreshEvent;
+import com.fongmi.android.tv.setting.CustomSetting;
 import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.impl.Callback;
 import com.fongmi.android.tv.model.SiteViewModel;
@@ -324,12 +325,12 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     private void setFunc() {
         List<Func> items = new ArrayList<>();
-        items.add(Func.create(R.string.home_vod));
-        if (LiveConfig.hasUrl()) items.add(Func.create(R.string.home_live));
-        items.add(Func.create(R.string.home_search));
-        items.add(Func.create(R.string.home_keep));
-        items.add(Func.create(R.string.home_push));
-        items.add(Func.create(R.string.home_setting));
+        if (CustomSetting.isHomeButtonEnabled("vod")) items.add(Func.create(R.string.home_vod));
+        if (LiveConfig.hasUrl() && CustomSetting.isHomeButtonEnabled("live")) items.add(Func.create(R.string.home_live));
+        if (CustomSetting.isHomeButtonEnabled("search")) items.add(Func.create(R.string.home_search));
+        if (CustomSetting.isHomeButtonEnabled("keep")) items.add(Func.create(R.string.home_keep));
+        if (CustomSetting.isHomeButtonEnabled("push")) items.add(Func.create(R.string.home_push));
+        if (CustomSetting.isHomeButtonEnabled("setting")) items.add(Func.create(R.string.home_setting));
         mFuncAdapter.setItems(items, new BaseDiffCallback<Func>());
     }
 
@@ -343,6 +344,10 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
         int recommendIndex = getRecommendIndex();
         boolean exist = recommendIndex - historyIndex == 2;
         if (renew) mHistoryAdapter = new ArrayObjectAdapter(mPresenter = new HistoryPresenter(this));
+        if (!CustomSetting.isHomeHistory()) {
+            if (exist) mAdapter.removeItems(historyIndex, 1);
+            return;
+        }
         if ((items.isEmpty() && exist) || (renew && exist)) mAdapter.removeItems(historyIndex, 1);
         if ((!items.isEmpty() && !exist) || (renew && exist)) mAdapter.add(historyIndex, new ListRow(mHistoryAdapter));
         mHistoryAdapter.setItems(items, new BaseDiffCallback<History>());

@@ -78,6 +78,7 @@ import com.fongmi.android.tv.setting.OutputSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.setting.PreloadSetting;
 import com.fongmi.android.tv.setting.SpeedSetting;
+import com.fongmi.android.tv.setting.CustomSetting;
 import com.fongmi.android.tv.setting.SubtitleTranslationSetting.Service;
 import com.fongmi.android.tv.ui.custom.LiveSubtitleOverlay;
 import com.fongmi.android.tv.utils.Notify;
@@ -1537,7 +1538,7 @@ public class PlayerManager implements ParseCallback {
         endSpeedPress();
         clearPreload();
         player.clearMediaItems();
-        applySpeed(SpeedSetting.NORMAL);
+        applySpeed(CustomSetting.getPlaySpeed());
         setDanmakuConfig(DanmakuSetting.getConfig());
     }
 
@@ -1812,7 +1813,7 @@ public class PlayerManager implements ParseCallback {
     private void prepareMediaStart(boolean newMedia, boolean newContent) {
         Float initialSpeed = spec.getInitialSpeed();
         if (newMedia && initialSpeed != null) applySpeed(initialSpeed);
-        else if (newContent) applySpeed(SpeedSetting.NORMAL);
+        else if (newContent) applySpeed(CustomSetting.getPlaySpeed());
         if (newContent) setDanmakuConfig(DanmakuSetting.getConfig());
         beginPlaybackAttempt(newMedia);
         if (newMedia) engine.prepareForNewMedia();
