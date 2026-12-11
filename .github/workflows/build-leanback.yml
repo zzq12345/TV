@@ -25,7 +25,7 @@ jobs:
       - name: Install Android SDK packages
         run: |
           yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;37.0.0" || sdkmanager "platforms;android-36"
+          sdkmanager "platforms;android-37.0" "build-tools;37.0.0" || sdkmanager "platforms;android-37.0"
 
       - name: Download player AARs (not in upstream git)
         run: |
