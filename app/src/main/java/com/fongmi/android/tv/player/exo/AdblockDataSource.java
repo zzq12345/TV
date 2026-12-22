@@ -39,7 +39,16 @@ final class AdblockDataSource implements DataSource {
     private final DataSource upstream;
     private byte[] filtered;
     private int filteredPosition;
+    private long filteredRemaining;
     private boolean filtering;
+    // Captured before the internal upstream close in filtering mode:
+    // after close, upstream.getUri()/getResponseHeaders() are null/empty,
+    // but HLS playlist loading resolves relative segment URIs against
+    // getUri() after open() returns. Returning null there breaks every
+    // playlist (IO unspecified), so the values are snapshotted here.
+    private Uri filteredUri;
+    private Map<String, List<String>> filteredHeaders;
+    private boolean upstreamClosed;
 
     private AdblockDataSource(DataSource upstream) {
         this.upstream = upstream;
@@ -57,10 +66,15 @@ final class AdblockDataSource implements DataSource {
     @Override
     public long open(@NonNull DataSpec dataSpec) throws IOException {
         filtering = isPlaylist(dataSpec);
+        upstreamClosed = false;
+        filteredUri = null;
+        filteredHeaders = null;
         if (!filtering) return upstream.open(dataSpec);
         // Playlists are small; read the whole response, filter, then serve
         // from memory honouring the requested position/length window.
         long length = upstream.open(dataSpec.buildUpon().setPosition(0).setLength(C.LENGTH_UNSET).build());
+        filteredUri = upstream.getUri() != null ? upstream.getUri() : dataSpec.uri;
+        filteredHeaders = upstream.getResponseHeaders();
         ByteArrayOutputStream buffer = new ByteArrayOutputStream();
         byte[] chunk = new byte[8192];
         int read;
@@ -68,42 +82,50 @@ final class AdblockDataSource implements DataSource {
             buffer.write(chunk, 0, read);
         }
         upstream.close();
+        upstreamClosed = true;
         String playlist = new String(buffer.toByteArray(), StandardCharsets.UTF_8);
-        Uri uri = getUri() != null ? getUri() : dataSpec.uri;
-        String result = HlsAdFilter.filter(playlist, uri.toString());
+        String result = HlsAdFilter.filter(playlist, filteredUri.toString());
         filtered = result.getBytes(StandardCharsets.UTF_8);
         filteredPosition = (int) Math.min(dataSpec.position, filtered.length);
         long available = filtered.length - filteredPosition;
         if (dataSpec.length != C.LENGTH_UNSET) available = Math.min(available, dataSpec.length);
+        filteredRemaining = available;
         return available;
     }
 
     @Override
     public int read(@NonNull byte[] buffer, int offset, int length) throws IOException {
         if (!filtering) return upstream.read(buffer, offset, length);
-        if (filteredPosition >= filtered.length) return C.RESULT_END_OF_INPUT;
-        int count = Math.min(length, filtered.length - filteredPosition);
+        if (filtered == null || filteredRemaining <= 0 || filteredPosition >= filtered.length) return C.RESULT_END_OF_INPUT;
+        int count = (int) Math.min(Math.min(length, filteredRemaining), filtered.length - filteredPosition);
         System.arraycopy(filtered, filteredPosition, buffer, offset, count);
         filteredPosition += count;
+        filteredRemaining -= count;
         return count;
     }
 
     @Nullable
     @Override
     public Uri getUri() {
-        return upstream.getUri();
+        return filtering && filteredUri != null ? filteredUri : upstream.getUri();
     }
 
     @NonNull
     @Override
     public Map<String, List<String>> getResponseHeaders() {
-        return upstream.getResponseHeaders();
+        return filtering && filteredHeaders != null ? filteredHeaders : upstream.getResponseHeaders();
     }
 
     @Override
     public void close() throws IOException {
         filtered = null;
         filtering = false;
+        filteredUri = null;
+        filteredHeaders = null;
+        // Filtering mode already closed upstream inside open(); closing
+        // the cache data source a second time is not part of its contract.
+        if (upstreamClosed) return;
+        upstreamClosed = true;
         if (Looper.myLooper() == Looper.getMainLooper()) {
             // Closing the upstream OkHttp response can write an HTTP/2
             // RST frame, which throws NetworkOnMainThreadException on
