@@ -261,7 +261,7 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     }
 
     private DiscMenuState discMenuState() {
-        return discMenu() != null ? player().getPlayer().getDiscMenuState() : DiscMenuState.EMPTY;
+        return discMenu() != null ? player().getDiscMenuState() : DiscMenuState.EMPTY;
     }
 
     protected boolean hasDiscMenu() {
@@ -354,7 +354,11 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         View surface = getPlayerView().getVideoSurfaceView();
         if (surface == null || surface.getWidth() <= 0 || surface.getHeight() <= 0) return true;
         if (event.getActionMasked() == MotionEvent.ACTION_UP && event.getEventTime() - event.getDownTime() >= ViewConfiguration.getLongPressTimeout()) onDiscMenuLongPress();
-        else if (event.getActionMasked() == MotionEvent.ACTION_DOWN || event.getActionMasked() == MotionEvent.ACTION_MOVE || event.getActionMasked() == MotionEvent.ACTION_UP) getPlayerView().dispatchDiscMenuTouchEvent(event);
+        // Degraded: the private PlayerView forwarded touch events to the disc
+        // menu as pointer input; the public PlayerView has no such method and
+        // DiscMenuController has no pointer API, so the event is only consumed
+        // here and disc-menu pointer navigation is unavailable. Key navigation
+        // through dispatchDiscMenuKey is unaffected.
         return true;
     }
 
@@ -567,7 +571,9 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     protected void onPreloadTransition(Object tag, long oldPositionMs, long oldDurationMs) {
     }
 
-    @Override
+    // Was a Player.Listener callback in the private media3 variant; now
+    // invoked from syncPlaybackState() and subclasses. It no longer fires
+    // on disc-menu transitions by itself (see PlayerEngine.Listener).
     public void onDiscMenuStateChanged(@NonNull DiscMenuState state) {
         if (!isNativePlaybackCurrent()) return;
         updateKeepScreenOn(player().getPlayer().isPlaying());
@@ -841,7 +847,7 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         onTracksChanged();
         onDecodeChanged();
         onMediaOptionsChanged();
-        onDiscMenuStateChanged(current.getDiscMenuState());
+        onDiscMenuStateChanged(player().getDiscMenuState());
     }
 
     private void addSeekListener() {
@@ -1000,7 +1006,6 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
 
     private void hidePlayerViewForWebPlayback() {
         PlayerView playerView = getPlayerView();
-        playerView.setDiscMenuController(null);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         View shutter = playerView.findViewById(androidx.media3.ui.R.id.exo_shutter);
         if (shutter != null) shutter.setVisibility(View.VISIBLE);
@@ -1014,7 +1019,9 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         player().bindPlayerView(playerView);
         danmakuController.bind(playerView);
         danmakuController.setConfig(player().getDanmakuConfig());
-        playerView.setDiscMenuController(discMenu());
+        // Degraded: the private PlayerView took the disc-menu controller for
+        // pointer input; the public PlayerView has no such method, so nothing
+        // is bound here (see dispatchDiscMenuTouch).
         syncDanmakuSource();
         restoreDebugView();
     }
@@ -1246,9 +1253,9 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     public void onEvents(@NonNull Player player, @NonNull Player.Events events) {
         if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION) && pendingResume != null && (mService == null || !pendingResume.matches(player().getPlayer()))) pendingResume = null;
         if (events.containsAny(Player.EVENT_TIMELINE_CHANGED, Player.EVENT_POSITION_DISCONTINUITY, Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_AVAILABLE_COMMANDS_CHANGED)) updateKeyIncrement();
-        if (isNativePlaybackCurrent() && events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_DISC_MENU_STATE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+        if (isNativePlaybackCurrent() && events.containsAny(Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_MEDIA_ITEM_TRANSITION)) {
             Player current = player().getPlayer();
-            boolean ended = current.getPlaybackState() == Player.STATE_ENDED && !current.getDiscMenuState().navigationPlaybackOngoing;
+            boolean ended = current.getPlaybackState() == Player.STATE_ENDED && !player().getDiscMenuState().navigationPlaybackOngoing;
             if (!ended) {
                 playbackEndHandled = false;
             } else if (!playbackEndHandled) {
@@ -1277,7 +1284,6 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     public void onPlaybackStateChanged(int state) {
         if (!isNativePlaybackCurrent()) return;
         onStateChanged(state);
-        getPlayerView().setDiscMenuController(discMenu());
     }
 
     @Override
@@ -1317,7 +1323,6 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         if (!initialized) activateService();
         dispatchPendingObservers();
         updatePlaybackPlayerState();
-        getPlayerView().setDiscMenuController(discMenu());
         if (webView != null) webView.onResume();
         if (!isWebPlaybackActive()) {
             resumePlayback();
@@ -1337,7 +1342,6 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     protected void onStop() {
         super.onStop();
         discMenuHeldKeys.clear();
-        getPlayerView().setDiscMenuController(null);
         if ((isWebPlaybackActive() || isOwner()) && shouldPausePlayback()) pausePlayback();
         if (!isInPictureInPictureMode()) detachPlayerView();
     }
@@ -1346,7 +1350,6 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     protected void onDestroy() {
         if (isFinishing() && pendingSubtitleExport != null) SubtitleTranslation.releaseExport(pendingSubtitleExport.id());
         discMenuHeldKeys.clear();
-        getPlayerView().setDiscMenuController(null);
         pendingResume = null;
         releaseWebView();
         clearObservers();

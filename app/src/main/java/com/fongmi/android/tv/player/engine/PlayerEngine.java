@@ -6,7 +6,10 @@ import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.DecoderMode;
 import androidx.media3.common.DiscMenuController;
+import androidx.media3.common.DiscMenuState;
 import androidx.media3.common.Format;
+import androidx.media3.common.MediaChapter;
+import androidx.media3.common.MediaEdition;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
@@ -34,6 +37,83 @@ public interface PlayerEngine {
     @Nullable
     default DiscMenuController getDiscMenuController() {
         return null;
+    }
+
+    // --- Private-Player-interface compatibility ---------------------------
+    // The 5.9.3 app was written against a private media3 variant whose
+    // Player interface carried disc-menu / chapter / edition / offset
+    // members. Public media3 Player has none of them, so they live here
+    // on the engine instead; PlayerManager delegates and call sites never
+    // touch the private members. Defaults are the degraded behavior
+    // (empty lists, no offsets) until an engine batch implements them.
+
+    default DiscMenuState getDiscMenuState() {
+        return DiscMenuState.EMPTY;
+    }
+
+    default List<MediaChapter> getCurrentMediaChapters() {
+        return List.of();
+    }
+
+    default List<MediaEdition> getCurrentMediaEditions() {
+        return List.of();
+    }
+
+    /** Seeks to the chapter start; false if the chapter has no time. */
+    default boolean selectChapter(MediaChapter chapter) {
+        if (chapter.timeUs == C.TIME_UNSET) return false;
+        getPlayer().seekTo(chapter.timeUs / 1_000);
+        return true;
+    }
+
+    default void selectEdition(MediaEdition edition) {
+    }
+
+    default boolean supportsTextOffset() {
+        return false;
+    }
+
+    default long getTextOffsetMs() {
+        return 0;
+    }
+
+    default void setTextOffsetMs(long offsetMs) {
+    }
+
+    default boolean supportsAudioOffset() {
+        return false;
+    }
+
+    default long getAudioOffsetMs() {
+        return 0;
+    }
+
+    default void setAudioOffsetMs(long offsetMs) {
+    }
+
+    /**
+     * Callbacks that were Player.Listener methods in the private
+     * variant. Engines that can produce them dispatch through here;
+     * with the default no-op registration they simply never fire, and
+     * the UI refreshes disc-menu/chapter/edition state on the next
+     * ordinary player event instead.
+     */
+    interface Listener {
+
+        default void onDiscMenuStateChanged(DiscMenuState state) {
+        }
+
+        default void onMediaChaptersChanged(List<MediaChapter> chapters) {
+        }
+
+        default void onMediaEditionsChanged(List<MediaEdition> editions) {
+        }
+    }
+
+    default void addListener(Listener listener) {
+    }
+
+    default void removeListener(Listener listener) {
     }
 
     Type getType();

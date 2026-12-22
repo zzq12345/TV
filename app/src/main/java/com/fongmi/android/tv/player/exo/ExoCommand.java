@@ -139,7 +139,7 @@ public final class ExoCommand {
     private static Result executeOffset(PlayerManager manager, Player player, Parsed parsed) {
         boolean subtitle = parsed.property.equals("sub-delay");
         if (subtitle && !manager.supportsSubtitleOffsets()) return Result.UNAVAILABLE;
-        if (!subtitle && (!player.isCommandAvailable(Player.COMMAND_SET_AUDIO_OFFSET) || (parsed.mode.equals("add") || parsed.values != null) && !player.isCommandAvailable(Player.COMMAND_GET_AUDIO_OFFSET))) return Result.UNAVAILABLE;
+        if (!subtitle && !manager.supportsAudioOffset()) return Result.UNAVAILABLE;
         SubtitleOffsets subtitles = subtitle ? manager.getSubtitleOffsets() : null;
         long currentOffsetMs = 0;
         if (parsed.mode.equals("add") || parsed.values != null) currentOffsetMs = subtitle ? subtitles.primaryMs : manager.getAudioOffsetMs();

@@ -19,7 +19,6 @@ import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackParameters;
 import androidx.media3.common.Player;
-import androidx.media3.common.PlayerTransferState.PlaybackSettings;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
@@ -163,6 +162,7 @@ public class PlayerManager implements ParseCallback {
         this.runnable = this::onPlayTimeout;
         this.pendingStartPositionMs = C.TIME_UNSET;
         this.engine = PlayerEngineFactory.create(listener);
+        this.engine.addListener(engineListener);
         this.effects = new PlayerEffectManager(() -> engine);
         this.danmakuEnabled = DanmakuSetting.isShow();
         this.player = engine.getPlayer();
@@ -178,6 +178,7 @@ public class PlayerManager implements ParseCallback {
         stopParse();
         clearSpeedPressState();
         if (player != null) player.removeListener(listener);
+        if (engine != null) engine.removeListener(engineListener);
         if (engine != null) engine.release();
         subtitleTranslation.retainPublications(List.of());
         engine = null;
@@ -277,11 +278,15 @@ public class PlayerManager implements ParseCallback {
     }
 
     public List<MediaChapter> getCurrentMediaChapters() {
-        return player.getCurrentMediaChapters();
+        return engine == null ? List.of() : engine.getCurrentMediaChapters();
     }
 
     public List<MediaEdition> getCurrentMediaEditions() {
-        return player.getCurrentMediaEditions();
+        return engine == null ? List.of() : engine.getCurrentMediaEditions();
+    }
+
+    public DiscMenuState getDiscMenuState() {
+        return engine == null ? DiscMenuState.EMPTY : engine.getDiscMenuState();
     }
 
     public MediaItem getCurrentMediaItem() {
@@ -357,7 +362,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     public boolean canPreloadNext() {
-        return PreloadSetting.shouldPreloadNextEpisode() && engine != null && engine.getType() == PlayerEngine.Type.EXO && !player.isCurrentMediaItemLive() && !player.getDiscMenuState().navigationPlaybackOngoing && (spec == null || !IsoDiscPreparation.isIso(MediaItemFactory.from(spec)));
+        return PreloadSetting.shouldPreloadNextEpisode() && engine != null && engine.getType() == PlayerEngine.Type.EXO && !player.isCurrentMediaItemLive() && !getDiscMenuState().navigationPlaybackOngoing && (spec == null || !IsoDiscPreparation.isIso(MediaItemFactory.from(spec)));
     }
 
     public boolean isPortrait() {
@@ -1310,11 +1315,11 @@ public class PlayerManager implements ParseCallback {
     }
 
     public boolean selectChapter(MediaChapter chapter) {
-        return player.selectChapter(chapter);
+        return engine != null && engine.selectChapter(chapter);
     }
 
     public void selectEdition(MediaEdition edition) {
-        player.selectEdition(edition);
+        if (engine != null) engine.selectEdition(edition);
     }
 
     public DanmakuConfig getDanmakuConfig() {
@@ -1572,11 +1577,11 @@ public class PlayerManager implements ParseCallback {
     }
 
     public long getTextOffsetMs() {
-        return player.isCommandAvailable(Player.COMMAND_GET_TEXT_OFFSET) ? player.getTextOffsetMs() : 0;
+        return engine != null && engine.supportsTextOffset() ? engine.getTextOffsetMs() : 0;
     }
 
     public void setTextOffsetMs(long offsetMs) {
-        if (player.isCommandAvailable(Player.COMMAND_SET_TEXT_OFFSET)) player.setTextOffsetMs(offsetMs);
+        if (engine != null && engine.supportsTextOffset()) engine.setTextOffsetMs(offsetMs);
     }
 
     public SubtitleOffsets getSubtitleOffsets() {
@@ -1591,12 +1596,16 @@ public class PlayerManager implements ParseCallback {
         return engine != null && engine.supportsSubtitleOffsets();
     }
 
+    public boolean supportsAudioOffset() {
+        return engine != null && engine.supportsAudioOffset();
+    }
+
     public long getAudioOffsetMs() {
-        return player.isCommandAvailable(Player.COMMAND_GET_AUDIO_OFFSET) ? player.getAudioOffsetMs() : 0;
+        return supportsAudioOffset() ? engine.getAudioOffsetMs() : 0;
     }
 
     public void setAudioOffsetMs(long offsetMs) {
-        if (player.isCommandAvailable(Player.COMMAND_SET_AUDIO_OFFSET)) player.setAudioOffsetMs(offsetMs);
+        if (supportsAudioOffset()) engine.setAudioOffsetMs(offsetMs);
     }
 
     public void reset() {
@@ -1711,7 +1720,9 @@ public class PlayerManager implements ParseCallback {
         cancelSubtitleTranslation();
         PlayerEngine old = engine;
         player.removeListener(listener);
+        old.removeListener(engineListener);
         engine = replacement;
+        engine.addListener(engineListener);
         setPlayer(engine.getPlayer());
         old.release();
     }
@@ -2110,14 +2121,14 @@ public class PlayerManager implements ParseCallback {
 
         private static PlaybackSnapshot capture(PlayerManager manager) {
             Player player = manager.player;
-            SubtitleOffsets offsets = player.isCommandAvailable(Player.COMMAND_GET_TEXT_OFFSET) ? manager.getSubtitleOffsets() : null;
+            SubtitleOffsets offsets = manager.engine != null && manager.engine.supportsTextOffset() ? manager.getSubtitleOffsets() : null;
             return new PlaybackSnapshot(manager.getPosition(), PlaybackSettings.fromPlayer(player, offsets), getSelectedIsoEditionIndex(manager, player));
         }
 
         private static int getSelectedIsoEditionIndex(PlayerManager manager, Player player) {
             int selectedIsoEditionIndex = C.INDEX_UNSET;
             if (manager.spec != null && IsoDiscPreparation.isIso(MediaItemFactory.from(manager.spec))) {
-                for (MediaEdition edition : player.getCurrentMediaEditions()) {
+                for (MediaEdition edition : manager.getCurrentMediaEditions()) {
                     if (edition.selected) {
                         selectedIsoEditionIndex = edition.index;
                         break;
@@ -2132,6 +2143,31 @@ public class PlayerManager implements ParseCallback {
         }
 
     }
+
+    // Disc-menu / chapter / edition callbacks were Player.Listener methods
+    // in the private media3 variant; they now arrive via PlayerEngine.
+    // Until an engine batch dispatches them, they never fire and the UI
+    // refreshes this state on ordinary player events instead.
+    private final PlayerEngine.Listener engineListener = new PlayerEngine.Listener() {
+
+        @Override
+        public void onDiscMenuStateChanged(DiscMenuState state) {
+            if (state.phase == DiscMenuState.PHASE_OPENING) {
+                App.removeCallbacks(runnable);
+                clearPreload();
+            }
+        }
+
+        @Override
+        public void onMediaChaptersChanged(List<MediaChapter> chapters) {
+            callback.onMediaOptionsChanged();
+        }
+
+        @Override
+        public void onMediaEditionsChanged(List<MediaEdition> editions) {
+            callback.onMediaOptionsChanged();
+        }
+    };
 
     private final Player.Listener listener = new Player.Listener() {
 
@@ -2168,14 +2204,6 @@ public class PlayerManager implements ParseCallback {
         }
 
         @Override
-        public void onDiscMenuStateChanged(@NonNull DiscMenuState state) {
-            if (state.phase == DiscMenuState.PHASE_OPENING) {
-                App.removeCallbacks(runnable);
-                clearPreload();
-            }
-        }
-
-        @Override
         public void onTracksChanged(@NonNull Tracks tracks) {
             if (tracks.isEmpty()) return;
             boolean initialize = !initTrack;
@@ -2187,16 +2215,6 @@ public class PlayerManager implements ParseCallback {
             }
             onAudioTranslationTrackChanged();
             if (initialize) callback.onTracksChanged();
-        }
-
-        @Override
-        public void onMediaChaptersChanged(@NonNull List<MediaChapter> chapters) {
-            callback.onMediaOptionsChanged();
-        }
-
-        @Override
-        public void onMediaEditionsChanged(@NonNull List<MediaEdition> editions) {
-            callback.onMediaOptionsChanged();
         }
 
         @Override

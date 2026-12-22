@@ -1539,7 +1539,8 @@ public class VideoActivity extends PlaybackActivity implements Clock.Callback, T
         mVod.refresh();
     }
 
-    @Override
+    // Not a Player.Listener callback anymore (private-variant member);
+    // driven by PlaybackActivity.syncPlaybackState().
     public void onDiscMenuStateChanged(@NonNull DiscMenuState state) {
         if (!isNativePlaybackCurrent()) return;
         super.onDiscMenuStateChanged(state);
