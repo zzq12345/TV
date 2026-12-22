@@ -1,6 +1,7 @@
 package com.fongmi.android.tv.player.exo;
 
 import android.net.Uri;
+import android.os.Looper;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -11,6 +12,7 @@ import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.TransferListener;
 
 import com.fongmi.android.tv.setting.Setting;
+import com.github.catvod.utils.Task;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -102,6 +104,23 @@ final class AdblockDataSource implements DataSource {
     public void close() throws IOException {
         filtered = null;
         filtering = false;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            // Closing the upstream OkHttp response can write an HTTP/2
+            // RST frame, which throws NetworkOnMainThreadException on
+            // the main thread. Loader threads close synchronously as
+            // before; a main-thread close (e.g. a discarded probe
+            // source) is handed to a background thread instead. The
+            // instance is not reused after a main-thread close.
+            DataSource toClose = upstream;
+            Task.execute(() -> {
+                try {
+                    toClose.close();
+                } catch (IOException | RuntimeException ignored) {
+                    // Cleanup must never fail playback.
+                }
+            });
+            return;
+        }
         upstream.close();
     }
 

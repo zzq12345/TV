@@ -132,8 +132,11 @@ public final class DefaultSubtitleContentLoader {
         } finally {
             try {
                 dataSource.close();
-            } catch (IOException ignored) {
-                // Closing a read-only source must not mask the read result.
+            } catch (IOException | RuntimeException ignored) {
+                // Closing a read-only source must not mask the read
+                // result; an HTTP/2 close can also throw
+                // NetworkOnMainThreadException (RuntimeException) if a
+                // caller ever runs this on the main thread.
             }
         }
     }

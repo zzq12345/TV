@@ -2,6 +2,7 @@ package androidx.media3.exoplayer.source;
 
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Looper;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -20,6 +21,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Compatibility shim: media source factory that resolves the real
@@ -35,10 +42,19 @@ import java.util.concurrent.ConcurrentHashMap;
  * on a copy of the media item and the delegate factory creates the
  * source. Results are cached per URI.
  *
- * <p>Degradation vs the private variant: probing is synchronous on
- * the calling thread (only for otherwise-unidentifiable http(s)
- * URLs; identifiable URLs never probe), so a slow server can delay
- * source creation for those URLs. Probe failures fall back to the
+ * <p>Degradation vs the private variant: probing is synchronous from
+ * the caller's point of view (only for otherwise-unidentifiable
+ * http(s) URLs; identifiable URLs never probe), but the network work
+ * itself never runs on the main thread: createMediaSource is normally
+ * called on the main thread (parse success -> setMediaItem), where a
+ * direct probe throws NetworkOnMainThreadException -- including from
+ * the finally-block close, which writes an HTTP/2 RST frame -- and
+ * crashes playback instead of falling through to the next site. On
+ * the main thread the probe therefore runs on a background executor
+ * and the caller waits at most {@code PROBE_TIMEOUT_MS}; on timeout
+ * or failure the delegate's default handling applies and the failure
+ * is remembered briefly so automatic site switching does not stall
+ * on the same URL repeatedly. Probe failures fall back to the
  * delegate's default handling instead of failing playback.
  */
 public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
@@ -50,7 +66,15 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
     public static final class Factory implements MediaSource.Factory {
 
         private static final Map<String, String> RESOLVED_MIME_TYPES = new ConcurrentHashMap<>();
+        private static final Map<String, Long> PROBE_FAILED_AT = new ConcurrentHashMap<>();
+        private static final ExecutorService PROBE_EXECUTOR = Executors.newCachedThreadPool(runnable -> {
+            Thread thread = new Thread(runnable, "content-type-probe");
+            thread.setDaemon(true);
+            return thread;
+        });
         private static final int PROBE_BYTES = 4096;
+        private static final long PROBE_TIMEOUT_MS = 2_500;
+        private static final long PROBE_FAILURE_TTL_MS = 60_000;
 
         private final MediaSource.Factory delegate;
         private final DataSource.Factory dataSourceFactory;
@@ -101,11 +125,54 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             String cacheKey = uri.toString();
             String resolvedMimeType = RESOLVED_MIME_TYPES.get(cacheKey);
             if (resolvedMimeType == null) {
-                resolvedMimeType = probe(mediaItem, uri);
-                if (resolvedMimeType != null) RESOLVED_MIME_TYPES.put(cacheKey, resolvedMimeType);
+                resolvedMimeType = probeOffMainThread(mediaItem, uri, cacheKey);
+                if (resolvedMimeType != null) {
+                    RESOLVED_MIME_TYPES.put(cacheKey, resolvedMimeType);
+                    PROBE_FAILED_AT.remove(cacheKey);
+                }
             }
             if (resolvedMimeType == null) return mediaItem;
             return mediaItem.buildUpon().setMimeType(resolvedMimeType).build();
+        }
+
+        /**
+         * Runs the network probe without ever touching the network on
+         * the main thread. Off-main callers (preload/loader threads)
+         * probe directly; main-thread callers wait a bounded time for
+         * a background probe so source creation cannot crash with
+         * NetworkOnMainThreadException or stall indefinitely on a
+         * dead site while switching to the next one.
+         */
+        @Nullable
+        private String probeOffMainThread(MediaItem mediaItem, Uri uri, String cacheKey) {
+            Long failedAt = PROBE_FAILED_AT.get(cacheKey);
+            if (failedAt != null && System.currentTimeMillis() - failedAt < PROBE_FAILURE_TTL_MS) {
+                return null;
+            }
+            if (Looper.myLooper() != Looper.getMainLooper()) {
+                String result = probe(mediaItem, uri);
+                if (result == null) PROBE_FAILED_AT.put(cacheKey, System.currentTimeMillis());
+                return result;
+            }
+            Future<String> future = PROBE_EXECUTOR.submit(() -> probe(mediaItem, uri));
+            try {
+                String result = future.get(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                if (result == null) PROBE_FAILED_AT.put(cacheKey, System.currentTimeMillis());
+                return result;
+            } catch (TimeoutException e) {
+                // The probe thread keeps its own data source and closes
+                // it there; interrupting only abandons the wait.
+                future.cancel(true);
+                PROBE_FAILED_AT.put(cacheKey, System.currentTimeMillis());
+                return null;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                future.cancel(true);
+                return null;
+            } catch (ExecutionException e) {
+                PROBE_FAILED_AT.put(cacheKey, System.currentTimeMillis());
+                return null;
+            }
         }
 
         @Nullable
@@ -135,8 +202,12 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             } finally {
                 try {
                     dataSource.close();
-                } catch (IOException ignored) {
-                    // Probe cleanup must never fail playback.
+                } catch (IOException | RuntimeException ignored) {
+                    // Probe cleanup must never fail playback. Closing an
+                    // HTTP/2 response writes a RST frame, so on the main
+                    // thread it can throw NetworkOnMainThreadException
+                    // (a RuntimeException) even when open/read already
+                    // failed and were handled above.
                 }
             }
         }
