@@ -2,6 +2,8 @@ package com.fongmi.android.tv.player.audio;
 
 import android.util.Log;
 
+import com.k2fsa.sherpa.onnx.EndpointConfig;
+import com.k2fsa.sherpa.onnx.EndpointRule;
 import com.k2fsa.sherpa.onnx.FeatureConfig;
 import com.k2fsa.sherpa.onnx.OnlineModelConfig;
 import com.k2fsa.sherpa.onnx.OnlineRecognizer;
@@ -84,12 +86,14 @@ final class SherpaRecognizerPool {
                 .build();
         OnlineRecognizerConfig config = OnlineRecognizerConfig.builder()
                 .setFeatureConfig(FeatureConfig.builder().setSampleRate(SAMPLE_RATE).setFeatureDim(80).build())
-                .setModelConfig(model)
+                .setOnlineModelConfig(model)
                 .setDecodingMethod("greedy_search")
                 .setEnableEndpoint(true)
-                .setRule1MinTrailingSilence(2.4f)
-                .setRule2MinTrailingSilence(1.2f)
-                .setRule3MinUtteranceLength(20f)
+                .setEndpointConfig(EndpointConfig.builder()
+                        .setRule1(EndpointRule.builder().setMustContainNonSilence(false).setMinTrailingSilence(2.4f).setMinUtteranceLength(0f).build())
+                        .setRule2(EndpointRule.builder().setMustContainNonSilence(true).setMinTrailingSilence(1.2f).setMinUtteranceLength(0f).build())
+                        .setRule3(EndpointRule.builder().setMustContainNonSilence(false).setMinTrailingSilence(0f).setMinUtteranceLength(20f).build())
+                        .build())
                 .build();
         OnlineRecognizer created = new OnlineRecognizer(config);
         Log.i(TAG, "mode=audio provider=LOCAL stage=model_loaded elapsedMs=" + (System.currentTimeMillis() - startedAtMs));
