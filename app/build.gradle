@@ -109,6 +109,26 @@ AbiApkPackaging.configure(project, SingleArtifact.APK.INSTANCE)
 
 dependencies {
     implementation fileTree(dir: "libs", include: ["*.aar"])
+    // Hybrid compat build: public media3 from Maven; missing private-variant
+    // APIs are provided by shim sources under app/src/main/java/androidx.
+    // mpv/danmaku/ffmpeg native AARs still come from app/libs (workflow).
+    implementation "androidx.media3:media3-common:1.11.2"
+    implementation "androidx.media3:media3-container:1.11.2"
+    implementation "androidx.media3:media3-database:1.11.2"
+    implementation "androidx.media3:media3-datasource:1.11.2"
+    implementation "androidx.media3:media3-datasource-okhttp:1.11.2"
+    implementation "androidx.media3:media3-decoder:1.11.2"
+    implementation "androidx.media3:media3-effect:1.11.2"
+    implementation "androidx.media3:media3-exoplayer:1.11.2"
+    implementation "androidx.media3:media3-exoplayer-dash:1.11.2"
+    implementation "androidx.media3:media3-exoplayer-hls:1.11.2"
+    implementation "androidx.media3:media3-exoplayer-rtsp:1.11.2"
+    implementation "androidx.media3:media3-exoplayer-smoothstreaming:1.11.2"
+    implementation "androidx.media3:media3-extractor:1.11.2"
+    implementation "androidx.media3:media3-muxer:1.11.2"
+    implementation "androidx.media3:media3-session:1.11.2"
+    implementation "androidx.media3:media3-transformer:1.11.2"
+    implementation "androidx.media3:media3-ui:1.11.2"
     implementation project(':catvod')
     implementation libs.appcompat
     implementation libs.concurrent.futures
