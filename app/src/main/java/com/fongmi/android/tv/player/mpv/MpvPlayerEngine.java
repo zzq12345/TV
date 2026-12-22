@@ -10,6 +10,7 @@ import androidx.media3.common.DiscMenuController;
 import androidx.media3.common.DolbyVisionOutputPolicy;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MediaSegment;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
@@ -559,7 +560,7 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
         // proxy:// URIs are resolved to the local proxy prefix here.
         // Sidecar subtitle URIs are not rewritten.
         Uri uri = UrlUtil.resolveProxy(item.localConfiguration.uri);
-        List<ConcatenatingUrl.Segment> segments = ConcatenatingUrl.parse(uri.toString());
+        List<MediaSegment> segments = ConcatenatingUrl.parse(uri.toString(), Uri::parse);
         if (segments.isEmpty()) return uri.equals(item.localConfiguration.uri) ? item : item.buildUpon().setUri(uri).build();
         // mpv natively supports edl:// URIs; build one directly
         // instead of the private MpvEdl builder absent from the AAR
@@ -569,11 +570,11 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
         // containing separators survive, with length in seconds.
         StringBuilder edl = new StringBuilder("edl://");
         for (int i = 0; i < segments.size(); i++) {
-            ConcatenatingUrl.Segment segment = segments.get(i);
-            String url = UrlUtil.resolveProxy(segment.url());
+            MediaSegment segment = segments.get(i);
+            String url = UrlUtil.resolveProxy(segment.uri.toString());
             if (i > 0) edl.append(';');
             edl.append('%').append(url.length()).append('%').append(url);
-            edl.append(",length=").append(segment.durationMs() / 1000.0);
+            edl.append(",length=").append(segment.durationMs / 1000.0);
         }
         return item.buildUpon().setUri(Uri.parse(edl.toString())).build();
     }

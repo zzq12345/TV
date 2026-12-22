@@ -85,7 +85,7 @@ public final class NextMediaItemPreload {
                                      Supplier<Boolean> canStart, Consumer<PreloadException> onError) {
         clearLocked();
         if (canStart != null && !Boolean.TRUE.equals(canStart.get())) {
-            onError.accept(new PreloadException(mediaItem, new IOException("Preload cannot start")));
+            onError.accept(new PreloadException(mediaItem, "Preload cannot start", new IOException("Preload cannot start")));
             return;
         }
         registeredItem = mediaItem;
@@ -222,7 +222,7 @@ public final class NextMediaItemPreload {
         if (timeline.isEmpty() || windowIndex < 0 || windowIndex >= timeline.getWindowCount()) {
             return C.TIME_UNSET;
         }
-        return timeline.getWindow(windowIndex, new Timeline.Window()).durationMs;
+        return timeline.getWindow(windowIndex, new Timeline.Window()).getDurationMs();
     }
 
     private static boolean isSameItem(@Nullable MediaItem first, @Nullable MediaItem second) {

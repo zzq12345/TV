@@ -224,7 +224,7 @@ public class PlaySpec {
     public String getFormat() {
         if (sabr != null) return MimeTypes.APPLICATION_MPD;
         String mime = format == null ? "" : format.trim();
-        return mime.isEmpty() || MimeTypes.APPLICATION_OCTET_STREAM.equalsIgnoreCase(mime) ? null : normalizeFormat(mime);
+        return mime.isEmpty() || "application/octet-stream".equalsIgnoreCase(mime) ? null : normalizeFormat(mime);
     }
 
     private static String normalizeFormat(String format) {

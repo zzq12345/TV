@@ -173,6 +173,13 @@ public final class DefaultSubtitleContentLoader {
         return null;
     }
 
+    /** Whether the parser factory can parse this subtitle mime type. */
+    public static boolean supportsMimeType(@Nullable String mimeType) {
+        if (mimeType == null || isBitmapMimeType(mimeType)) return false;
+        Format format = new Format.Builder().setSampleMimeType(mimeType).build();
+        return new DefaultSubtitleParserFactory().supportsFormat(format);
+    }
+
     private static boolean isBitmapMimeType(String mimeType) {
         return MimeTypes.APPLICATION_PGS.equals(mimeType)
                 || MimeTypes.APPLICATION_DVBSUBS.equals(mimeType)

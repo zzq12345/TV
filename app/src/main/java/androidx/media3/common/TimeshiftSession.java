@@ -15,7 +15,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongUnaryOperator;
-import java.util.function.Supplier;
+import com.google.common.base.Supplier;
 
 /**
  * Compatibility shim (added for the 5.9.8 port): catch-up

@@ -136,6 +136,11 @@ public enum AudioTranslationService {
     }
 
     @Nullable
+    @Nullable
+    public static TrackSelectionOverride selectedAudioTrack(Tracks tracks) {
+        return TrackSelectionUtil.getFirstSelectedTrack(tracks, C.TRACK_TYPE_AUDIO);
+    }
+
     public static String selectedAudioLanguage(Tracks tracks) {
         TrackSelectionOverride selection = TrackSelectionUtil.getFirstSelectedTrack(tracks, C.TRACK_TYPE_AUDIO);
         return selection == null ? null : selection.mediaTrackGroup.getFormat(selection.trackIndices.get(0)).language;

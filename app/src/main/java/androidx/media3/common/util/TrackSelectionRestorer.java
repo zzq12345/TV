@@ -11,6 +11,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Compatibility shim: reapplies saved track selections once tracks become
@@ -44,6 +45,7 @@ public final class TrackSelectionRestorer {
     }
 
     private final List<Selection> pending = new ArrayList<>();
+    @Nullable private Predicate<TrackSelectionOverride> secondaryRequested;
 
     public void restore(Player player, List<Selection> selections,
                         Consumer<TrackSelectionOverride> secondaryConsumer) {
@@ -55,6 +57,22 @@ public final class TrackSelectionRestorer {
     public void onTracksChanged(Player player, Tracks tracks,
                                 Consumer<TrackSelectionOverride> secondaryConsumer) {
         if (!pending.isEmpty()) apply(player, tracks, secondaryConsumer);
+    }
+
+    // 5.9.8: secondary selections are only restored while still
+    // requested (the user may have changed/cleared them meanwhile).
+    public void restore(Player player, List<Selection> selections,
+                        Consumer<TrackSelectionOverride> secondaryConsumer,
+                        Predicate<TrackSelectionOverride> secondaryRequested) {
+        this.secondaryRequested = secondaryRequested;
+        restore(player, selections, secondaryConsumer);
+    }
+
+    public void onTracksChanged(Player player, Tracks tracks,
+                                Consumer<TrackSelectionOverride> secondaryConsumer,
+                                Predicate<TrackSelectionOverride> secondaryRequested) {
+        this.secondaryRequested = secondaryRequested;
+        onTracksChanged(player, tracks, secondaryConsumer);
     }
 
     public void cancel(int trackType, boolean secondary) {
@@ -102,7 +120,9 @@ public final class TrackSelectionRestorer {
             if (override == null) continue;
             resolved.add(selection);
             if (selection.secondary) {
-                secondaryConsumer.accept(override);
+                if (secondaryRequested == null || secondaryRequested.test(override)) {
+                    secondaryConsumer.accept(override);
+                }
             } else {
                 if (builder == null) builder = player.getTrackSelectionParameters().buildUpon();
                 builder.setOverrideForType(override);

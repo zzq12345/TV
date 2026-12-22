@@ -186,7 +186,6 @@ public final class MGTVFetcher implements Fetcher {
             return segmentCount;
         }
 
-        @Override
         public void cancel() {
             canceled.set(true);
         }

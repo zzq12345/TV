@@ -16,6 +16,7 @@ import android.widget.FrameLayout;
 import androidx.annotation.Nullable;
 import androidx.media3.common.Player;
 import androidx.media3.ui.PlayerView;
+import androidx.media3.ui.danmaku.fetcher.Fetcher;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -87,7 +88,17 @@ public final class DanmakuPlayerViewController implements AutoCloseable {
     private int nextIndex;
     private long lastPositionMs = -1;
 
+    private final List<Fetcher> fetchers;
+
     public DanmakuPlayerViewController() {
+        this(List.of());
+    }
+
+    // 5.9.8: site fetchers (Bilibili/iQIYI/MGTV/QQ/Youku) resolve a
+    // video page URL into danmaku segments; plain danmaku file URLs
+    // keep the direct fetch path below.
+    public DanmakuPlayerViewController(List<Fetcher> fetchers) {
+        this.fetchers = fetchers == null ? List.of() : List.copyOf(fetchers);
     }
 
     public void bind(@Nullable PlayerView view) {
@@ -136,7 +147,9 @@ public final class DanmakuPlayerViewController implements AutoCloseable {
         invalidate();
         if (uri == null) return;
         String scheme = uri.getScheme();
-        if ("http".equals(scheme) || "https".equals(scheme)) {
+        if (("http".equals(scheme) || "https".equals(scheme)) && !fetchers.isEmpty()) {
+            fetchViaFetchers(uri, token);
+        } else if ("http".equals(scheme) || "https".equals(scheme)) {
             fetchHttp(uri, token);
         } else {
             fetchLocal(uri, token);
@@ -169,6 +182,44 @@ public final class DanmakuPlayerViewController implements AutoCloseable {
     }
 
     // ---- data loading ----
+
+    private void fetchViaFetchers(Uri uri, long token) {
+        OkHttpClient client = okHttpClient;
+        if (client == null) return;
+        PlayerView view = playerView;
+        Player player = view == null ? null : view.getPlayer();
+        long durationMs = player == null ? 0 : player.getDuration();
+        new Thread(() -> {
+            for (Fetcher fetcher : fetchers) {
+                try {
+                    Fetcher.Session session = fetcher.prepare(uri, client, durationMs);
+                    List<Danmaku> all = new ArrayList<>();
+                    for (int i = 1; i <= session.segmentCount(); i++) {
+                        if (closed || token != generation) return;
+                        all.addAll(session.fetchSegment(i));
+                        if (all.size() > MAX_ITEMS) break;
+                    }
+                    handler.post(() -> onLoadedItems(token, all));
+                    return;
+                } catch (IOException | RuntimeException ignored) {
+                    // Not this fetcher's site; try the next one.
+                }
+            }
+            // No fetcher matched: treat as a plain danmaku file URL.
+            handler.post(() -> {
+                if (!closed && token == generation) fetchHttp(uri, token);
+            });
+        }, "DanmakuFetcher").start();
+    }
+
+    private void onLoadedItems(long token, List<Danmaku> loaded) {
+        if (closed || token != generation) return;
+        List<Danmaku> sorted = new ArrayList<>(loaded);
+        sorted.sort(Comparator.comparingLong(item -> item.timeMs));
+        if (sorted.size() > MAX_ITEMS) sorted = new ArrayList<>(sorted.subList(0, MAX_ITEMS));
+        items = List.copyOf(sorted);
+        resetSpawnIndex(currentPositionMs());
+    }
 
     private void fetchHttp(Uri uri, long token) {
         OkHttpClient client = okHttpClient;
