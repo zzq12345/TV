@@ -1230,7 +1230,7 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         public void onTracksChanged() {
             if (!isNativePlaybackOwner()) return;
             PlaybackActivity.this.onTracksChanged();
-            restoreDebugView();
+            // Degraded: no debug overlay to restore (see toggleDebugView).
         }
 
         @Override
