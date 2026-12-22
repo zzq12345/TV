@@ -122,4 +122,6 @@
     <string name="local_speech_auto_pack_missing">語音字幕已啟用，但所選辨識語言包尚未下載。請到「即時語音字幕與翻譯」設定中下載語言包。</string>
     <string name="local_speech_auto_backend_missing">翻譯後端尚未設定，語音字幕只顯示辨識原文。請在設定中填寫後端地址/模型。</string>
     <string name="local_speech_auto_started">本地語音字幕已開啟，模型載入後顯示首句字幕。</string>
+    <string name="local_speech_auto_started_llm">即時語音翻譯已開啟：本地辨識、大模型翻譯。</string>
+    <string name="local_speech_backend_failed">所選翻譯後端沒有回應，字幕先顯示辨識原文。請到設定檢查後端地址、Key 與模型。</string>
 </resources>

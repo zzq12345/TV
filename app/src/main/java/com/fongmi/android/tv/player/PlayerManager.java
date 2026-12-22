@@ -1291,7 +1291,19 @@ public class PlayerManager implements ParseCallback {
      */
     private void attemptAutoLocalSpeech() {
         if (player == null || engine == null || spec == null) return;
-        if (player.getPlaybackState() != Player.STATE_READY || !player.getPlayWhenReady()) return;
+        if (player.getPlaybackState() != Player.STATE_READY || !player.getPlayWhenReady()) {
+            // Not ready yet (bindPlayerView / play() can fire before
+            // STATE_READY, and live buffering can outlast the tracks
+            // event). Poll briefly instead of silently giving up;
+            // the retry cap keeps a paused/never-ready stream from
+            // polling forever, and play() re-triggers after that.
+            if (AudioTranslationSetting.isLocalSpeechEnabled()
+                    && AudioTranslationSetting.isLocalSpeechPackInstalled()
+                    && !isAudioSubtitleTranslationEnabled()) {
+                scheduleAutoSpeechRetry(autoSpeechKey(), false);
+            }
+            return;
+        }
         if (isAudioSubtitleTranslationEnabled()) return;
         String key = autoSpeechKey();
         if (key.equals(autoSpeechManualStopKey) || key.equals(autoSpeechFailedKey)) return;
@@ -1306,7 +1318,7 @@ public class PlayerManager implements ParseCallback {
             return;
         }
         if (getAudioTranslationSource() == null) {
-            scheduleAutoSpeechRetry(key, false); // audio track not selected yet
+            scheduleAutoSpeechRetry(key, true); // audio track not selected yet; say so if it never appears
             return;
         }
         if (!canRealtimeAudioTranslation()) {
@@ -1340,7 +1352,13 @@ public class PlayerManager implements ParseCallback {
         autoSpeechNotices.remove(R.string.audio_translation_start_failed);
         if (AudioTranslationSetting.isTranslationBackendConfigured()) autoSpeechNotices.remove(R.string.local_speech_auto_backend_missing);
         else notifyAutoSpeech(R.string.local_speech_auto_backend_missing);
-        notifyAutoSpeech(R.string.local_speech_auto_started);
+        // Name the selected backend in the started notice so the
+        // user can tell the large-model backend really is the one
+        // translating (recognition itself is always the local pack).
+        notifyAutoSpeech(AudioTranslationSetting.BACKEND_LLM.equals(AudioTranslationSetting.getTranslationBackend())
+                && AudioTranslationSetting.isTranslationBackendConfigured()
+                ? R.string.local_speech_auto_started_llm
+                : R.string.local_speech_auto_started);
     }
 
     private void attemptLiveTranslationRestart() {
@@ -1877,6 +1895,11 @@ public class PlayerManager implements ParseCallback {
 
     public void play() {
         player.play();
+        // Pressing play is also an auto-start trigger: a playback
+        // that reached STATE_READY while paused (or before speech
+        // settings were saved) must not depend on a later
+        // tracks/state event that may never come.
+        attemptAutoLocalSpeech();
     }
 
     public void pause() {
@@ -1952,6 +1975,7 @@ public class PlayerManager implements ParseCallback {
     public void replay(long positionMs) {
         timeshift.seekTo(positionMs);
         player.play();
+        attemptAutoLocalSpeech();
     }
 
     public void seekTo(long time) {
@@ -2029,7 +2053,12 @@ public class PlayerManager implements ParseCallback {
         if (engine != null) engine.bindPlayerView(playerView);
         liveSubtitleOverlay.bind(playerView);
         // Returning to an already-ready playback (e.g. after saving
-        // speech settings) should pick the setting up too.
+        // speech settings) should pick the setting up too. Clear the
+        // manual-stop/failed suppression for this playback first:
+        // the user may have just fixed the setting that failed, and
+        // a stale key would silently keep auto-start off forever.
+        autoSpeechManualStopKey = null;
+        autoSpeechFailedKey = null;
         attemptAutoLocalSpeech();
     }
 

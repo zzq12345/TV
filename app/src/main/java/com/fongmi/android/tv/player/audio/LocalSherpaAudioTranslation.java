@@ -14,6 +14,7 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.player.audio.SherpaModelManager.LanguagePack;
 import com.fongmi.android.tv.player.subtitle.FreeTextTranslation;
 import com.fongmi.android.tv.setting.AudioTranslationSetting;
+import com.fongmi.android.tv.utils.Notify;
 import com.github.catvod.utils.Trans;
 import com.k2fsa.sherpa.onnx.OnlineRecognizer;
 import com.k2fsa.sherpa.onnx.OnlineStream;
@@ -479,14 +480,30 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         }
     }
 
+    private final AtomicBoolean backendFailureNotified = new AtomicBoolean();
+
     private String translateSegment(String backend, String source, String targetLanguage) {
-        if (isChineseTarget(targetLanguage) && cjkRatio(source) >= CJK_SKIP_RATIO) return convertForTarget(source, targetLanguage);
+        // The local simplified/traditional shortcut must not override
+        // an explicitly selected large-model/MTranServer backend:
+        // choosing it means every final segment goes to that backend,
+        // even Chinese-to-Chinese.
+        boolean explicitBackend = AudioTranslationSetting.BACKEND_LLM.equals(backend)
+                || AudioTranslationSetting.BACKEND_MTRAN.equals(backend);
+        if (!explicitBackend && isChineseTarget(targetLanguage) && cjkRatio(source) >= CJK_SKIP_RATIO) return convertForTarget(source, targetLanguage);
         try {
             String translated = FreeTextTranslation.translate(backend, source, targetLanguage, TRANSLATE_TIMEOUT_MS);
             if (translated != null && !translated.isBlank()) return convertForTarget(translated.strip(), targetLanguage);
             Log.w(TAG, logPrefix() + " stage=translate_empty");
         } catch (IOException | RuntimeException e) {
-            Log.w(TAG, logPrefix() + " stage=translate_failed failure=" + e.getClass().getSimpleName());
+            Log.w(TAG, logPrefix() + " stage=translate_failed backend=" + backend + " failure=" + e.getClass().getSimpleName());
+            // Never fail silently back to the original: tell the user
+            // once per session that the selected backend (e.g. the
+            // large model) is not answering, so they can check its
+            // address/key/model instead of seeing untranslated text
+            // with no explanation.
+            if (backendFailureNotified.compareAndSet(false, true)) {
+                Notify.show(R.string.local_speech_backend_failed);
+            }
         }
         // Never lose the segment: show the recognized text as-is.
         return convertForTarget(source, targetLanguage);

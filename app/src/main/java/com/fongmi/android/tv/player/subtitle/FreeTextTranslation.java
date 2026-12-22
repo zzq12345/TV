@@ -112,7 +112,10 @@ public final class FreeTextTranslation {
             case AudioTranslationSetting.BACKEND_MYMEMORY -> translateWith(Service.MYMEMORY, text, target, timeoutMs);
             case AudioTranslationSetting.BACKEND_LLM -> translateWithLlm(text, target, Math.max(timeoutMs, 15_000), llmUrl, llmKey, llmModel);
             case AudioTranslationSetting.BACKEND_MTRAN -> translateWithMtran(text, target, Math.max(timeoutMs, 10_000), mtranUrl, mtranToken);
-            default -> translate(text, target, timeoutMs);
+            // Never silently substitute the free Google/MyMemory
+            // route for a selected backend: an unknown/off value is
+            // an explicit error the caller surfaces, not a fallback.
+            default -> throw new IOException("Unknown translation backend: " + backend);
         };
     }
 

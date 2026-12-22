@@ -123,4 +123,6 @@
     <string name="local_speech_auto_pack_missing">Speech subtitles are on, but the selected recognition language pack is not downloaded yet. Download it in realtime speech subtitle settings.</string>
     <string name="local_speech_auto_backend_missing">The translation backend is not configured, so speech subtitles show the recognized original only. Fill in the backend address/model in settings.</string>
     <string name="local_speech_auto_started">Local speech subtitles started. The first captions appear after the model loads.</string>
+    <string name="local_speech_auto_started_llm">Speech subtitles started: local recognition, large-model translation.</string>
+    <string name="local_speech_backend_failed">The selected translation backend is not responding, so subtitles show the recognized original. Check the backend address, key and model in settings.</string>
 </resources>
