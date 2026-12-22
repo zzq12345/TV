@@ -56,3 +56,13 @@
 -keep class com.google.zxing.qrcode.QRCodeReader { *; }
 -keep class com.google.zxing.qrcode.QRCodeWriter { *; }
 -keep class com.google.zxing.qrcode.decoder.ErrorCorrectionLevel { *; }
+
+# Media3 adaptive factories: DefaultMediaSourceFactory instantiates the
+# HLS/DASH/SmoothStreaming/RTSP factories by reflection using their
+# class names. If R8 renames or shrinks them away, every .m3u8/.mpd
+# silently falls back to the progressive extractor and fails with
+# "Container Unsupported", so keep them explicitly.
+-keep class androidx.media3.exoplayer.hls.HlsMediaSource$Factory { <init>(...); }
+-keep class androidx.media3.exoplayer.dash.DashMediaSource$Factory { <init>(...); }
+-keep class androidx.media3.exoplayer.smoothstreaming.SsMediaSource$Factory { <init>(...); }
+-keep class androidx.media3.exoplayer.rtsp.RtspMediaSource$Factory { <init>(...); }

@@ -1253,6 +1253,11 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         mDisplayOverlay.setShadowLayer(4f, 0f, 2f, Color.BLACK);
         mDisplayOverlay.setFocusable(false);
         mDisplayOverlay.setClickable(false);
+        // All five display items live in this single overlay at the
+        // top-end corner; right-align its text so multi-line content
+        // (title row + time/speed/progress row) hugs the corner too.
+        mDisplayOverlay.setGravity(Gravity.END);
+        mDisplayOverlay.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_END);
         mDisplayOverlay.setVisibility(View.GONE);
         GradientDrawable background = new GradientDrawable();
         background.setColor(0x66000000);
@@ -1272,6 +1277,12 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         // the point of the overlay, and hiding it with the control bar
         // avoids duplicating the title/clock/progress shown there.
         boolean show = isGone(mBinding.control.getRoot()) && (mask & ~CustomSetting.DISPLAY_MINI) != 0;
+        // The upstream widget clock also sits top-end (shown with the
+        // seek info); hide it while the display overlay is up so the
+        // clock does not appear twice / overlap the overlay. The
+        // bottom-start position/duration the user sees with the
+        // control bar is the control bar itself, not this overlay.
+        mBinding.widget.clock.setVisibility(show ? View.GONE : View.VISIBLE);
         if (!show) {
             mDisplayOverlay.setVisibility(View.GONE);
         } else {

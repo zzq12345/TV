@@ -117,6 +117,19 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             if (mediaItem.localConfiguration == null) return mediaItem;
             Uri uri = mediaItem.localConfiguration.uri;
             String mimeType = mediaItem.localConfiguration.mimeType;
+            // Normalise every unambiguous HLS/DASH signal to the exact
+            // mime type the delegate recognises, before any inference:
+            // spiders/live configs variously report format as
+            // application/vnd.apple.mpegurl, application/x-mpegURL or
+            // nothing at all, and a .m3u8 path must never reach the
+            // progressive extractor ("Container Unsupported" on the
+            // playlist text). This also covers loopback proxy URLs
+            // carrying ?type=m3u8, for any host.
+            String normalised = normalisedMimeType(uri, mimeType);
+            if (normalised != null) {
+                return normalised.equals(mimeType) ? mediaItem
+                        : mediaItem.buildUpon().setMimeType(normalised).build();
+            }
             if (Util.inferContentTypeForUriAndMimeType(uri, mimeType) != C.CONTENT_TYPE_OTHER) {
                 return mediaItem;
             }
@@ -148,6 +161,50 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             }
             if (resolvedMimeType == null) return mediaItem;
             return mediaItem.buildUpon().setMimeType(resolvedMimeType).build();
+        }
+
+        @Nullable
+        private static String normalisedMimeType(Uri uri, @Nullable String mimeType) {
+            if (mimeType != null) {
+                String type = mimeType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+                switch (type) {
+                    case "application/vnd.apple.mpegurl", "application/x-mpegurl",
+                            "audio/mpegurl", "audio/x-mpegurl", "application/mpegurl" -> {
+                        return MimeTypes.APPLICATION_M3U8;
+                    }
+                    case "application/dash+xml" -> {
+                        return MimeTypes.APPLICATION_MPD;
+                    }
+                    case "application/vnd.ms-sstr+xml" -> {
+                        return MimeTypes.APPLICATION_SS;
+                    }
+                    default -> {
+                        // fall through to URI signals
+                    }
+                }
+            }
+            String path = uri.getPath();
+            if (path != null) {
+                String lowerPath = path.toLowerCase(Locale.ROOT);
+                if (lowerPath.endsWith(".m3u8") || lowerPath.endsWith(".m3u")) {
+                    return MimeTypes.APPLICATION_M3U8;
+                }
+                if (lowerPath.endsWith(".mpd")) return MimeTypes.APPLICATION_MPD;
+            }
+            // ?type=m3u8 is the local spider-proxy convention; only
+            // honour it for loopback/proxy URLs so an unrelated site's
+            // type parameter cannot mislabel a progressive stream.
+            boolean proxyLike = isLoopback(uri)
+                    || (path != null && path.toLowerCase(Locale.ROOT).contains("proxy"));
+            String type = proxyLike ? uri.getQueryParameter("type") : null;
+            if (type != null) {
+                return switch (type.toLowerCase(Locale.ROOT)) {
+                    case "m3u8", "hls" -> MimeTypes.APPLICATION_M3U8;
+                    case "mpd", "dash" -> MimeTypes.APPLICATION_MPD;
+                    default -> null;
+                };
+            }
+            return null;
         }
 
         static boolean isLoopback(Uri uri) {
