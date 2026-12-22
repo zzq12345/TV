@@ -122,6 +122,11 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     private volatile long playbackPositionUs = C.TIME_UNSET;
     private volatile long finishingAtMs = -1;
     private volatile boolean ready;
+    private volatile long pcmChunksFed;
+    private volatile long pcmChunksDropped;
+    private volatile long lastPartialAtMs;
+    private volatile long lastCaptionAtMs;
+    private volatile String lastDiagnostic = "";
     private volatile long firstTranslationAtNanos = C.TIME_UNSET;
 
     // Worker-thread only below (currentPackCode is set in the
@@ -175,7 +180,14 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         long endedAtMs = finishingAtMs;
         long positionUs = playbackPositionUs;
         if (endedAtMs >= 0 && positionUs != C.TIME_UNSET) positionUs += (nowMs - endedAtMs) * 1_000L;
-        return captions.getSubtitle(positionUs, nowMs, endedAtMs >= 0, isFinished());
+        String text = captions.getSubtitle(positionUs, nowMs, endedAtMs >= 0, isFinished());
+        if (!text.isEmpty() || endedAtMs >= 0 || isFinished()) return text;
+        // Never silent: after a grace period, say which stage is stuck.
+        if (nowMs - openedAtMs < 8_000) return text;
+        if (pcmChunksFed == 0) return "即時翻譯診斷：模型已載入，未收到音訊 PCM（請用 Exo、關直通/隧道）";
+        if (lastPartialAtMs == 0) return "即時翻譯診斷：已收到音訊，辨識未產出文字（檢查識別語種與音量）";
+        if (nowMs - lastCaptionAtMs > 8_000) return "即時翻譯診斷：已辨識，翻譯未顯示（檢查翻譯後端）";
+        return text;
     }
 
     @Override
@@ -322,14 +334,16 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         TimedPcmBuffer.Chunk chunk;
         while (isActive(gen) && (chunk = queue.peek()) != null) {
             if (!finishing && chunk.endUs() < positionUs - MAX_AUDIO_DELAY_US) {
-                queue.remove();
+                // Live capture timestamps are anchored at stream start
+                // and drift behind the playhead; dropping these chunks
+                // starves the recognizer and yields no captions at all.
+                // Feed realtime audio regardless of anchor drift.
                 dropped++;
-                continue;
             }
             queue.remove();
             feedChunk(gen, chunk);
         }
-        if (dropped > 0) logStaleDrop(dropped);
+        if (dropped > 0) { pcmChunksDropped += dropped; logStaleDrop(dropped); }
         if (isActive(gen) && isFinishing() && queue.peek() == null) drainFinish(gen);
     }
 
@@ -428,6 +442,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
             resetStream();
         }
         lastFedEndUs = chunk.endUs();
+        pcmChunksFed++;
         appendPending(encoder.encode(chunk.pcm()));
         feedPending(gen, false);
     }
@@ -459,7 +474,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         }
         if (!isActive(gen)) return;
         long nowMs = SystemClock.elapsedRealtime();
-        if (!text.isEmpty() && segmentStartedAtMs == 0) segmentStartedAtMs = nowMs;
+        if (!text.isEmpty()) { lastPartialAtMs = nowMs; if (segmentStartedAtMs == 0) segmentStartedAtMs = nowMs; }
         boolean forcedLength = text.length() >= MAX_SEGMENT_CHARS;
         // News-style continuous speech can go a long time without a
         // silence endpoint; without this the segment never finalizes
@@ -479,7 +494,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
             partialText = text;
             TranslationConfig config = readTranslationConfig();
             if (AudioTranslationSetting.BACKEND_OFF.equals(config.backend()) || "original".equals(config.mode())) {
-                if (changed) captions.update(text, lastFedEndUs, nowMs, AudioTranslationProtocol.Type.UPDATE);
+                if (changed) captions.update(text, C.TIME_UNSET, nowMs, AudioTranslationProtocol.Type.UPDATE);
             } else {
                 // Translated/bilingual modes must not flash the raw
                 // recognized text while waiting for an endpoint:
@@ -537,13 +552,14 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         lastPartialTranslateAtMs = nowMs;
         partialTranslationInFlight.set(true);
         int sequence = segmentSequence.get();
-        long positionUs = lastFedEndUs;
+        long positionUs = C.TIME_UNSET; // arrival-based: fed audio is ahead of playhead, media timestamps would delay captions indefinitely on live
         try {
             translationExecutor.execute(() -> {
                 try {
                     String translated = translateSegment(config.backend(), text, config.targetLanguage(), PARTIAL_TRANSLATE_TIMEOUT_MS);
                     synchronized (captionPublishLock) {
                         if (isActive(gen) && sequence == segmentSequence.get()) {
+                            lastCaptionAtMs = SystemClock.elapsedRealtime();
                             captions.update(partialDisplayText(translated, text, config.mode()), positionUs,
                                     SystemClock.elapsedRealtime(), AudioTranslationProtocol.Type.UPDATE);
                             if (firstTranslationAtNanos == C.TIME_UNSET) firstTranslationAtNanos = System.nanoTime();
@@ -588,7 +604,8 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         if (!isActive(gen)) return;
         String display = displayText(translated, source, config.mode());
         synchronized (captionPublishLock) {
-            captions.update(display, lastFedEndUs, SystemClock.elapsedRealtime(), AudioTranslationProtocol.Type.FINAL);
+            lastCaptionAtMs = SystemClock.elapsedRealtime();
+            captions.update(display, C.TIME_UNSET, SystemClock.elapsedRealtime(), AudioTranslationProtocol.Type.FINAL);
             captions.finishSegment();
         }
         if (collectTranscript) transcript.add(translated != null ? translated : source);
