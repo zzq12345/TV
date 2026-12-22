@@ -152,7 +152,7 @@ public final class LibassPlayerViewController implements AutoCloseable {
         if (secondarySubtitleView != null) {
             ViewGroup parent = (ViewGroup) secondarySubtitleView.getParent();
             if (parent != null) parent.removeView(secondarySubtitleView);
-            secondarySubtitleView.setCues(CueGroup.EMPTY_TIME_UNSET);
+            secondarySubtitleView.setCues(CueGroup.EMPTY_TIME_ZERO);
             secondarySubtitleView = null;
         }
     }
@@ -160,7 +160,7 @@ public final class LibassPlayerViewController implements AutoCloseable {
     private void onSecondaryCues(CueGroup cueGroup) {
         SubtitleView secondary = secondarySubtitleView;
         if (secondary == null) return;
-        secondary.setCues(cueGroup == null ? CueGroup.EMPTY_TIME_UNSET : cueGroup);
+        secondary.setCues(cueGroup == null ? CueGroup.EMPTY_TIME_ZERO : cueGroup);
     }
 
     private void applyAll() {

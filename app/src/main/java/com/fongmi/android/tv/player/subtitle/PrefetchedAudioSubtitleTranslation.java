@@ -138,7 +138,9 @@ public final class PrefetchedAudioSubtitleTranslation {
         MediaItem.LocalConfiguration local = item.localConfiguration;
         if (local == null || !MimeTypes.isMatroska(format.containerMimeType)) return item;
         if (!isHttpSource(local.uri)) return item;
-        if (!TextUtils.isEmpty(local.mimeType) && !MimeTypes.APPLICATION_OCTET_STREAM.equals(local.mimeType)) return item;
+        // Degraded: public MimeTypes has no APPLICATION_OCTET_STREAM
+        // constant; compare against the literal MIME type instead.
+        if (!TextUtils.isEmpty(local.mimeType) && !"application/octet-stream".equals(local.mimeType)) return item;
         if (Util.inferContentType(local.uri) != C.CONTENT_TYPE_OTHER || player.getCurrentManifest() != null) return item;
         return item.buildUpon().setMimeType(format.containerMimeType).build();
     }

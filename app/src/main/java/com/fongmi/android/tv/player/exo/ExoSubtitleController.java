@@ -72,6 +72,10 @@ final class ExoSubtitleController {
 
     private void applySecondarySubtitleStyle(SubtitleView subtitleView) {
         SubtitleSetting.applyStyle(subtitleView);
-        subtitleView.setBottomPosition(SubtitleSetting.getBottomPosition(true));
+        // Degraded: public SubtitleView has no setBottomPosition; see
+        // LiveSubtitleOverlay.applyBottomPosition for the approximation
+        // (bottom padding fraction, clamped at the edges).
+        com.fongmi.android.tv.ui.custom.LiveSubtitleOverlay.applyBottomPosition(
+                subtitleView, SubtitleSetting.getBottomPosition(true));
     }
 }

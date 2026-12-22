@@ -1,11 +1,8 @@
 package com.fongmi.android.tv.player.exo;
 
 import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
-import androidx.media3.common.MediaMetadata;
-import androidx.media3.common.util.LocalClearKeyLicense;
 import androidx.media3.database.StandaloneDatabaseProvider;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultDataSource;
@@ -22,7 +19,6 @@ import androidx.media3.exoplayer.source.ConcatenatingMediaSource2;
 import androidx.media3.exoplayer.source.ContentTypeResolvingMediaSource;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
 import androidx.media3.exoplayer.source.MediaSource;
-import androidx.media3.exoplayer.source.WrappingMediaSource;
 import androidx.media3.exoplayer.source.preload.MediaSourceFactorySupplier;
 import androidx.media3.exoplayer.text.SubtitleTranscript;
 import androidx.media3.exoplayer.text.SubtitleTranscriptParserFactory;
@@ -30,7 +26,6 @@ import androidx.media3.exoplayer.text.SubtitleTranscriptSession;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.extractor.DefaultExtractorsFactory;
 import androidx.media3.extractor.ExtractorsFactory;
-import androidx.media3.extractor.mkv.MatroskaExtractor;
 import androidx.media3.extractor.text.SubtitleParser;
 
 import com.fongmi.android.tv.App;
@@ -171,33 +166,36 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
     private MediaSource createConcatenatingMediaSource(MediaItem mediaItem, MediaSource.Factory factory, List<ConcatenatingUrl.Segment> segments) {
         ConcatenatingMediaSource2.Builder builder = new ConcatenatingMediaSource2.Builder().setMediaItem(mediaItem);
         for (ConcatenatingUrl.Segment segment : segments) builder.add(factory.createMediaSource(mediaItem.buildUpon().setUri(UriUtil.uri(segment.url())).build()), segment.durationMs());
-        return new WrappingMediaSource(builder.build()) {
-            @Override
-            public SideloadedSubtitleSupport getSideloadedSubtitleSupport() {
-                return SideloadedSubtitleSupport.MEDIA_ITEM_CONFIGURATION;
-            }
-        };
+        // Degraded: public MediaSource has no getSideloadedSubtitleSupport
+        // to declare MEDIA_ITEM_CONFIGURATION on the wrapping source;
+        // ExoPlayerEngine now always takes that path for added subtitles.
+        return builder.build();
     }
 
     private MediaSource.Factory createMediaSourceFactory(MediaItem mediaItem, SubtitleTranscript transcript) {
-        ExtractorsFactory extractorsFactory = createDefaultExtractorsFactory().setMp4ClearKeys(
-                LocalClearKeyLicense.parse(mediaItem.localConfiguration.drmConfiguration));
+        // Degraded: public DefaultExtractorsFactory has no setMp4ClearKeys,
+        // so locally configured ClearKey keys are not handed to the MP4
+        // extractor; ClearKey content relying on that path will not
+        // decrypt (DRM configuration on the MediaItem is unaffected).
+        ExtractorsFactory extractorsFactory = createDefaultExtractorsFactory();
         SubtitleParser.Factory subtitleParserFactory;
-        DefaultMediaSourceFactory.SideloadedSubtitleReplacementListener replacementListener = transcript::replaceExternalSubtitle;
         if (libassPlaybackSession.isAvailable()) {
             LibassPlaybackSession.MediaComponents components = libassPlaybackSession.createMediaComponentsForSource(extractorsFactory, transcript);
             extractorsFactory = components.extractorsFactory;
             subtitleParserFactory = components.subtitleParserFactory;
-            replacementListener = components::replaceExternalSubtitle;
         } else {
             subtitleParserFactory = new SubtitleTranscriptParserFactory(transcript);
         }
         DataSource.Factory dataSourceFactory = createDataSourceFactoryForMediaItem(mediaItem);
-        boolean live = Integer.valueOf(MediaMetadata.MEDIA_TYPE_TV_CHANNEL).equals(mediaItem.mediaMetadata.mediaType);
+        // Degraded: public DefaultMediaSourceFactory has neither
+        // setProgressiveLiveEnabled (progressive live streams use the
+        // default live handling instead of the TV-channel tuning) nor
+        // enableSideloadedSubtitleAddition (external subtitles are
+        // registered from the MediaItem's subtitleConfigurations when
+        // the transcript is created; dynamically added subtitles go
+        // through a MediaItem rebuild, which re-registers them).
         MediaSource.Factory factory = new DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
-                .setProgressiveLiveEnabled(live)
-                .setSubtitleParserFactory(subtitleParserFactory)
-                .enableSideloadedSubtitleAddition(transcript::registerExternalSubtitle, replacementListener);
+                .setSubtitleParserFactory(subtitleParserFactory);
         return new ContentTypeResolvingMediaSource.Factory(factory, dataSourceFactory);
     }
 
@@ -209,6 +207,10 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
     }
 
     private static DefaultExtractorsFactory createDefaultExtractorsFactory() {
-        return new DefaultExtractorsFactory().setMatroskaExtractorFlagsForHttpSources(MatroskaExtractor.FLAG_DEFER_SEEK_FOR_CUES);
+        // Degraded: public DefaultExtractorsFactory/MatroskaExtractor have
+        // no setMatroskaExtractorFlagsForHttpSources /
+        // FLAG_DEFER_SEEK_FOR_CUES, so HTTP Matroska sources seek for
+        // cues eagerly (an extra range request) instead of deferring.
+        return new DefaultExtractorsFactory();
     }
 }

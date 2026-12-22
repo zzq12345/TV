@@ -1,5 +1,8 @@
 package com.fongmi.android.tv.ui.custom;
 
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+
 import androidx.annotation.Nullable;
 import androidx.media3.common.text.Cue;
 import androidx.media3.ui.PlayerView;
@@ -23,7 +26,9 @@ public final class LiveSubtitleOverlay {
         PlayerView previous = host.get();
         if (previous == view) return;
         SubtitleView current = captions.get();
-        if (previous != null && current != null) previous.removeSubtitleView(current);
+        // Degraded: public PlayerView has no add/removeSubtitleView; the
+        // overlay is a plain child view, so detach it from its parent.
+        if (current != null && current.getParent() instanceof ViewGroup parent) parent.removeView(current);
         captions.clear();
         host = new WeakReference<>(view);
         render();
@@ -51,7 +56,7 @@ public final class LiveSubtitleOverlay {
     public void applyStyle() {
         SubtitleView view = captions.get();
         SubtitleSetting.applyStyle(view);
-        if (view != null) view.setBottomPosition(SubtitleSetting.getBottomPosition(secondary));
+        if (view != null) applyBottomPosition(view, SubtitleSetting.getBottomPosition(secondary));
     }
 
     private void render() {
@@ -63,15 +68,30 @@ public final class LiveSubtitleOverlay {
             current = createCaptions(view);
             captions = new WeakReference<>(current);
         }
-        current.setBottomPosition(SubtitleSetting.getBottomPosition(secondary));
+        applyBottomPosition(current, SubtitleSetting.getBottomPosition(secondary));
         current.setCues(text.isEmpty() ? List.of() : List.of(new Cue.Builder().setText(text).build()));
+    }
+
+    // Degraded: public SubtitleView has no setBottomPosition; approximate
+    // the bottom-position fraction with setBottomPaddingFraction (plus the
+    // 0.04 base padding SubtitleSetting.applyStyle uses). Positions below
+    // the default (negative fraction) or above the top clamp to the edges.
+    public static void applyBottomPosition(SubtitleView view, float bottomPosition) {
+        view.setBottomPaddingFraction(Math.max(0.0f, Math.min(1.0f, 0.04f + bottomPosition)));
     }
 
     private static SubtitleView createCaptions(PlayerView view) {
         SubtitleView captions = new SubtitleView(view.getContext());
         captions.setTag(TAG);
         SubtitleSetting.applyStyle(captions);
-        view.addSubtitleView(captions);
+        // Degraded: public PlayerView has no addSubtitleView; attach to the
+        // overlay frame (falling back to the PlayerView itself) full-size.
+        // The live captions therefore sit above video like the built-in
+        // subtitle view, but are not managed by PlayerView's own layout.
+        FrameLayout overlay = view.getOverlayFrameLayout();
+        ViewGroup host = overlay != null ? overlay : view;
+        host.addView(captions, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         return captions;
     }
 }

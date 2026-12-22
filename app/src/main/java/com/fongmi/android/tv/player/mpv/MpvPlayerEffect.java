@@ -1,69 +1,59 @@
 package com.fongmi.android.tv.player.mpv;
 
-import androidx.media3.common.Format;
-import androidx.media3.common.audio.AudioEffectParameters;
 import androidx.media3.mpvplayer.MpvPlayer;
 import androidx.media3.mpvplayer.video.MpvVideoEqualizer;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.player.effect.PlayerEffect;
 import com.fongmi.android.tv.player.effect.audio.AudioEffectBands;
-import com.fongmi.android.tv.player.effect.audio.AudioEffectConfig;
-import com.fongmi.android.tv.player.effect.video.VideoEffectProfile;
-import com.fongmi.android.tv.setting.VideoSetting;
 
+/**
+ * Degraded against the NewTV2 mpv AAR: it has no
+ * MpvVideoEqualizer.fromSdrAdjustments (a custom video profile cannot
+ * be constructed), no setAudioEffectParameters and no
+ * setAudioFilterListener (audio EQ cannot be applied or confirmed).
+ * Video/audio effect panels therefore report unsupported on mpv and
+ * apply* only resets the equalizer to DEFAULT, which the old AAR does
+ * support. Playback itself is unaffected.
+ */
 public final class MpvPlayerEffect implements PlayerEffect {
 
     private final MpvPlayer player;
 
-    private boolean previewVideoEffect;
-    private boolean previewAudioEffect;
-    private boolean audioEffectFailed;
-
     public MpvPlayerEffect(MpvPlayer player) {
         this.player = player;
-        player.setAudioFilterListener(this::onAudioFilterApplied);
     }
 
     @Override
     public boolean supportsVideoEffect() {
-        return player.getVideoEffectsSupport() == MpvPlayer.VIDEO_EFFECTS_SUPPORTED;
+        return false;
     }
 
     @Override
     public int getVideoEffectError() {
-        return switch (player.getVideoEffectsSupport()) {
-            case MpvPlayer.VIDEO_EFFECTS_SUPPORTED -> 0;
-            case MpvPlayer.VIDEO_EFFECTS_UNSUPPORTED_DIRECT_DOLBY_VISION_OUTPUT -> R.string.error_video_effect_dolby_vision_passthrough;
-            default -> R.string.error_video_effect_unsupported;
-        };
+        return player.getVideoEffectsSupport() == MpvPlayer.VIDEO_EFFECTS_UNSUPPORTED_DIRECT_DOLBY_VISION_OUTPUT
+                ? R.string.error_video_effect_dolby_vision_passthrough
+                : R.string.error_video_effect_unsupported;
     }
 
     @Override
     public boolean supportsVideoSharpness() {
-        return player.isVideoSharpnessSupported();
+        return false;
     }
 
     @Override
     public void applyVideoEffect() {
-        if (supportsVideoEffect() && (previewVideoEffect || VideoSetting.isEnabled())) {
-            VideoEffectProfile profile = getVideoProfile();
-            player.setVideoEqualizer(MpvVideoEqualizer.fromSdrAdjustments(profile.getBrightness(), profile.getContrast(), profile.getSaturation(), profile.getGamma(), profile.getHue(), profile.getSharpness()));
-        } else {
-            player.setVideoEqualizer(MpvVideoEqualizer.DEFAULT);
-        }
+        player.setVideoEqualizer(MpvVideoEqualizer.DEFAULT);
     }
 
     @Override
     public void previewVideoEffect(boolean original) {
-        if (previewVideoEffect == original) return;
-        previewVideoEffect = original;
         applyVideoEffect();
     }
 
     @Override
     public boolean supportsAudioEffect() {
-        return player.getAudioEffectsSupport() == MpvPlayer.AUDIO_EFFECTS_SUPPORTED && !audioEffectFailed;
+        return false;
     }
 
     @Override
@@ -73,47 +63,22 @@ public final class MpvPlayerEffect implements PlayerEffect {
 
     @Override
     public int getAudioEffectError() {
-        return switch (player.getAudioEffectsSupport()) {
-            case MpvPlayer.AUDIO_EFFECTS_UNAVAILABLE -> 0;
-            case MpvPlayer.AUDIO_EFFECTS_SUPPORTED -> audioEffectFailed ? R.string.error_audio_effect_apply : 0;
-            case MpvPlayer.AUDIO_EFFECTS_UNSUPPORTED_PASSTHROUGH -> R.string.error_audio_effect_passthrough;
-            default -> R.string.error_audio_effect_unsupported;
-        };
+        return player.getAudioEffectsSupport() == MpvPlayer.AUDIO_EFFECTS_UNSUPPORTED_PASSTHROUGH
+                ? R.string.error_audio_effect_passthrough
+                : R.string.error_audio_effect_unsupported;
     }
 
     @Override
     public void applyAudioEffect() {
-        boolean support = player.getAudioEffectsSupport() == MpvPlayer.AUDIO_EFFECTS_SUPPORTED;
-        if (support) applyAudioConfig(player.getAudioChannelCount());
-        else clearAudioEffect();
+        // Degraded: no setAudioEffectParameters on the old AAR.
     }
 
     public void clearAudioEffect() {
-        if (!player.setAudioEffectParameters(AudioEffectParameters.DEFAULT)) audioEffectFailed = true;
+        // Degraded: nothing was ever applied, nothing to clear.
     }
 
     @Override
     public void previewAudioEffect(boolean original) {
-        if (previewAudioEffect == original) return;
-        previewAudioEffect = original;
-        applyAudioEffect();
-    }
-
-    private VideoEffectProfile getVideoProfile() {
-        return previewVideoEffect ? VideoEffectProfile.off() : VideoSetting.getAppliedProfile();
-    }
-
-    private AudioEffectParameters getAudioConfig(int channelCount) {
-        return previewAudioEffect ? AudioEffectParameters.DEFAULT : AudioEffectConfig.from(getAudioEffectBands(), channelCount);
-    }
-
-    private void applyAudioConfig(int channelCount) {
-        if (channelCount == Format.NO_VALUE) return;
-        AudioEffectParameters config = getAudioConfig(channelCount);
-        if (!player.setAudioEffectParameters(config)) audioEffectFailed = true;
-    }
-
-    private void onAudioFilterApplied(boolean success) {
-        audioEffectFailed = !success;
+        // Degraded: see applyAudioEffect.
     }
 }

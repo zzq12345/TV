@@ -130,8 +130,8 @@ public final class HlsPlaybackTimeline {
 
     private static boolean isHls(MediaItem item) {
         if (item.localConfiguration == null) return false;
-        String path = item.localConfiguration.uri.getPath();
-        return Util.inferContentType(
-                path == null ? "" : path, item.localConfiguration.mimeType) == C.CONTENT_TYPE_HLS;
+        return Util.inferContentTypeForUriAndMimeType(
+                item.localConfiguration.uri, item.localConfiguration.mimeType)
+                == C.CONTENT_TYPE_HLS;
     }
 }

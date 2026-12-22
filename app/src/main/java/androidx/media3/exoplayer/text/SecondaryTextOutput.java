@@ -26,11 +26,11 @@ import java.util.concurrent.CopyOnWriteArrayList;
 public final class SecondaryTextOutput implements TextOutput {
 
     private final List<Consumer<CueGroup>> listeners = new CopyOnWriteArrayList<>();
-    private volatile CueGroup currentCues = CueGroup.EMPTY_TIME_UNSET;
+    private volatile CueGroup currentCues = CueGroup.EMPTY_TIME_ZERO;
 
     @Override
     public void onCues(CueGroup cueGroup) {
-        currentCues = cueGroup == null ? CueGroup.EMPTY_TIME_UNSET : cueGroup;
+        currentCues = cueGroup == null ? CueGroup.EMPTY_TIME_ZERO : cueGroup;
         for (Consumer<CueGroup> listener : listeners) listener.accept(currentCues);
     }
 
@@ -49,6 +49,6 @@ public final class SecondaryTextOutput implements TextOutput {
 
     /** Drops the current cues and notifies listeners with an empty group. */
     public void clear() {
-        onCues(CueGroup.EMPTY_TIME_UNSET);
+        onCues(CueGroup.EMPTY_TIME_ZERO);
     }
 }

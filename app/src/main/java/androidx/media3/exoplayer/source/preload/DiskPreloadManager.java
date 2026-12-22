@@ -117,9 +117,8 @@ public final class DiskPreloadManager {
                 .setCache(cache)
                 .setUpstreamDataSourceFactory(upstreamDataSourceFactory)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
-        String path = mediaItem.localConfiguration.uri.getPath();
-        int contentType = Util.inferContentType(
-                path == null ? "" : path, mediaItem.localConfiguration.mimeType);
+        int contentType = Util.inferContentTypeForUriAndMimeType(
+                mediaItem.localConfiguration.uri, mediaItem.localConfiguration.mimeType);
         try {
             return switch (contentType) {
                 case C.CONTENT_TYPE_HLS -> new HlsDownloader(

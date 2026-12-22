@@ -1,6 +1,7 @@
 package androidx.media3.exoplayer.trackselection;
 
 import android.content.Context;
+import android.util.Pair;
 
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
@@ -12,6 +13,8 @@ import androidx.media3.common.Tracks;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.RendererCapabilities;
+import androidx.media3.exoplayer.RendererConfiguration;
+import androidx.media3.exoplayer.trackselection.MappingTrackSelector.MappedTrackInfo;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 
@@ -91,8 +94,7 @@ public final class PreloadAudioTrackSelection {
 
     @Nullable
     private TrackSelectionOverride resolvePreference(
-            RendererCapabilities[] rendererCapabilities,
-            TrackGroupArray[] rendererTrackGroupArrays,
+            MappedTrackInfo mappedTrackInfo,
             Timeline timeline,
             int[] audioRendererIndex) {
         Function<Tracks, TrackSelectionOverride> function = preference;
@@ -103,10 +105,13 @@ public final class PreloadAudioTrackSelection {
             if (windowItem != null && !expected.mediaId.equals(windowItem.mediaId)) return null;
         }
         int audioIndex = -1;
-        for (int i = 0; i < rendererCapabilities.length; i++) {
-            if (rendererCapabilities[i].getTrackType() == C.TRACK_TYPE_AUDIO) {
+        TrackGroupArray[] rendererTrackGroupArrays =
+                new TrackGroupArray[mappedTrackInfo.getRendererCount()];
+        for (int i = 0; i < mappedTrackInfo.getRendererCount(); i++) {
+            rendererTrackGroupArrays[i] = mappedTrackInfo.getTrackGroups(i);
+            if (audioIndex == -1
+                    && mappedTrackInfo.getRendererType(i) == C.TRACK_TYPE_AUDIO) {
                 audioIndex = i;
-                break;
             }
         }
         if (audioIndex == -1) return null;
@@ -156,21 +161,24 @@ public final class PreloadAudioTrackSelection {
         }
 
         @Override
-        protected TrackSelection[] selectTracks(
-                RendererCapabilities[] rendererCapabilities,
-                TrackGroupArray[] rendererTrackGroupArrays,
+        protected Pair<RendererConfiguration[], ExoTrackSelection[]> selectTracks(
+                MappedTrackInfo mappedTrackInfo,
+                @RendererCapabilities.Capabilities int[][][] rendererFormatSupports,
+                @RendererCapabilities.AdaptiveSupport int[] rendererMixedMimeTypeAdaptationSupport,
                 MediaSource.MediaPeriodId mediaPeriodId,
                 Timeline timeline) throws ExoPlaybackException {
-            TrackSelection[] selections = super.selectTracks(
-                    rendererCapabilities, rendererTrackGroupArrays, mediaPeriodId, timeline);
+            Pair<RendererConfiguration[], ExoTrackSelection[]> result = super.selectTracks(
+                    mappedTrackInfo, rendererFormatSupports,
+                    rendererMixedMimeTypeAdaptationSupport, mediaPeriodId, timeline);
+            ExoTrackSelection[] selections = result.second.clone();
             int[] audioRendererIndex = {-1};
             TrackSelectionOverride override = resolvePreference(
-                    rendererCapabilities, rendererTrackGroupArrays, timeline, audioRendererIndex);
+                    mappedTrackInfo, timeline, audioRendererIndex);
             if (override != null && audioRendererIndex[0] != -1) {
                 selections[audioRendererIndex[0]] = new FixedTrackSelection(
                         override.mediaTrackGroup, override.trackIndices.get(0));
             }
-            return selections;
+            return Pair.create(result.first, selections);
         }
     }
 }

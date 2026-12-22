@@ -15,6 +15,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.audio.BufferedPlaybackPcmCapture;
+import androidx.media3.common.audio.PlaybackPcmCapture;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.common.text.SubtitleContent;
 import androidx.media3.common.text.SubtitleOffsets;
@@ -25,24 +26,20 @@ import androidx.media3.exoplayer.text.SubtitleTrackInfo;
 import androidx.media3.mpvplayer.MpvPlayer;
 import androidx.media3.mpvplayer.MpvPlayerConfig;
 
-import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.bean.Sub;
 import com.fongmi.android.tv.player.audio.AudioSubtitleTranslation;
 import com.fongmi.android.tv.player.audio.RealtimeAudioTranslation;
-import com.fongmi.android.tv.bean.Sub;
 import com.fongmi.android.tv.player.effect.PlayerEffect;
 import com.fongmi.android.tv.player.engine.PlayerEngine;
-import com.fongmi.android.tv.player.exo.ExoMediaSourceFactory;
 import com.fongmi.android.tv.player.media.ConcatenatingUrl;
 import com.fongmi.android.tv.player.media.MediaItemFactory;
 import com.fongmi.android.tv.player.media.PlaySpec;
-import com.fongmi.android.tv.server.LogSession;
 import com.fongmi.android.tv.setting.OutputSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.setting.SubtitleSetting;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
-import com.google.common.util.concurrent.MoreExecutors;
 
 import org.json.JSONException;
 
@@ -50,6 +47,15 @@ import java.util.List;
 
 import okhttp3.WebSocket;
 
+/**
+ * mpv engine on the NewTV2 AAR. Core playback (build, setMediaItem,
+ * Player interface) is the old AAR's; the newer private-variant
+ * surface (scripts, motion interpolation, PCM capture, secondary
+ * subtitles, subtitle content/offsets, end-trim, disc data source,
+ * runtime Dolby Vision / audio-passthrough switching, verbose
+ * logging) does not exist there and is degraded per method below,
+ * mostly to app-layer state or an explicit unsupported result.
+ */
 public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
 
     private final MpvErrorMessageProvider provider;
@@ -61,10 +67,8 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     private @DolbyVisionOutputPolicy.Mode int dolbyVisionOutputPolicy;
     private boolean gpuNext;
     private boolean vulkan;
-    private int configuredMotionFps;
-    private final Runnable motionListener = this::updateMotionFps;
-    private final Runnable updateLog = this::updateLogLevel;
-    private final Runnable logListener = () -> App.post(updateLog);
+    private SubtitleOffsets subtitleOffsets = SubtitleOffsets.ZERO;
+    @Nullable private TrackSelectionOverride requestedSecondarySelection;
     @Nullable private Runnable audioOutputListener;
 
     public MpvPlayerEngine(Player.Listener listener) {
@@ -79,22 +83,39 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
         this.dolbyVisionOutputPolicy = OutputSetting.getDolbyVisionOutputPolicy();
         MpvUtil.VideoOptions videoOptions = MpvUtil.getVideoOptions();
         MpvPlayerConfig config = MpvUtil.buildConfig(videoOptions);
-        this.configuredMotionFps = videoOptions.motionFps();
         this.player = MpvUtil.buildPlayer(listener, config);
-        this.audioTranslation = new AudioSubtitleTranslation(player, new BufferedPlaybackPcmCapture(player.getPlaybackPcmCapture()), translationSocket, this::getAudioTranslationOutputError);
-        this.player.addMotionInterpolationListener(motionListener);
+        // Degraded: no getPlaybackPcmCapture on the old AAR, so
+        // realtime audio-subtitle translation has no PCM tap on mpv
+        // and reports NATIVE_CAPTURE_UNAVAILABLE instead of running.
+        this.audioTranslation = new AudioSubtitleTranslation(player, new BufferedPlaybackPcmCapture(unavailablePcmCapture()), translationSocket, this::getAudioTranslationOutputError);
         this.scripts = new MpvScriptSession(player, scriptItems);
         this.provider = new MpvErrorMessageProvider();
         this.effect = new MpvPlayerEffect(player);
         this.player.setAudioOutputListener(this::onAudioOutputChanged);
         this.player.addListener(this);
-        applySecondarySubtitleMode(SubtitleSetting.getSecondaryMode());
-        LogSession.get().addListener(logListener);
-        updateLogLevel();
     }
 
-    private void updateLogLevel() {
-        player.setVerboseLoggingEnabled(LogSession.get().isRunning());
+    private static PlaybackPcmCapture unavailablePcmCapture() {
+        return new PlaybackPcmCapture() {
+            @Override
+            public Status getStatus() {
+                return Status.NATIVE_CAPTURE_UNAVAILABLE;
+            }
+
+            @Override
+            public boolean startCapture(Object token, Sink sink) {
+                return false;
+            }
+
+            @Override
+            public void stopCapture(Object token) {
+            }
+
+            @Override
+            public void drain(Runnable onDrained) {
+                onDrained.run();
+            }
+        };
     }
 
     public static boolean isAvailable() {
@@ -106,30 +127,26 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
         return Type.MPV;
     }
 
-    private void updateMotionFps() {
-        if (!player.isMotionInterpolationSupported() || player.isMotionInterpolationUpdatePending()) return;
-        int fps = player.getMotionInterpolationFps();
-        if (fps == OutputSetting.getMotionFps()) configuredMotionFps = fps;
-    }
-
     @Override
     public boolean needsRebuild() {
         boolean outputChanged = audioPassThrough != OutputSetting.isAudioPassThrough() || dolbyVisionOutputPolicy != OutputSetting.getDolbyVisionOutputPolicy();
-        return outputChanged || configuredMotionFps != MpvUtil.getMotionFps() || gpuNext != OutputSetting.isMpvGpuNext() || vulkan != OutputSetting.isMpvVulkan();
+        return outputChanged || gpuNext != OutputSetting.isMpvGpuNext() || vulkan != OutputSetting.isMpvVulkan();
     }
 
     public ListenableFuture<Boolean> setDolbyVisionOutputPolicy(@DolbyVisionOutputPolicy.Mode int policy) {
-        return Futures.transform(player.setDolbyVisionOutputPolicy(policy), reloaded -> {
-            dolbyVisionOutputPolicy = policy;
-            return reloaded;
-        }, MoreExecutors.directExecutor());
+        // Degraded: no runtime setDolbyVisionOutputPolicy on the old
+        // AAR. The policy is only read at engine build time through
+        // MpvAndroidOptions, so the built value is deliberately left
+        // stale: needsRebuild() then forces a rebuild (applying the
+        // new policy) before the next playback. Not reloaded now.
+        return Futures.immediateFuture(false);
     }
 
     public ListenableFuture<Void> setAudioPassThrough(boolean enabled) {
-        return Futures.transform(player.setAudioPassthroughEnabled(enabled), result -> {
-            audioPassThrough = enabled;
-            return null;
-        }, MoreExecutors.directExecutor());
+        // Degraded: same as setDolbyVisionOutputPolicy; audio
+        // passthrough applies at the next engine rebuild through
+        // MpvAndroidOptions, not to the running player.
+        return Futures.immediateVoidFuture();
     }
 
     @Nullable
@@ -154,8 +171,11 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     }
 
     @Override
+    @Nullable
     public DiscMenuController getDiscMenuController() {
-        return player;
+        // Degraded: the old MpvPlayer does not implement
+        // DiscMenuController, so disc menus are unavailable on mpv.
+        return null;
     }
 
     @Override
@@ -186,7 +206,8 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     }
 
     private int getAudioTranslationOutputError() {
-        return AudioSubtitleTranslation.getOutputError(player.getPlaybackPcmCapture().getStatus());
+        // Degraded: see unavailablePcmCapture.
+        return AudioSubtitleTranslation.getOutputError(PlaybackPcmCapture.Status.NATIVE_CAPTURE_UNAVAILABLE);
     }
 
     @Override
@@ -197,10 +218,7 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     @Override
     public void release() {
         audioTranslation.stop();
-        LogSession.get().removeListener(logListener);
-        App.removeCallbacks(updateLog);
         scripts.release();
-        player.removeMotionInterpolationListener(motionListener);
         player.removeListener(this);
         player.setAudioOutputListener(null);
         player.release();
@@ -213,7 +231,9 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
 
     @Override
     public void setSubtitleOutputVisibility(boolean primaryVisible, boolean secondaryVisible) {
-        player.setSubtitleOutputVisibility(primaryVisible, secondaryVisible);
+        // Degraded: no setSubtitleOutputVisibility on the old AAR;
+        // mpv-rendered subtitles cannot be hidden while a translated
+        // overlay is shown, so both may be visible together.
     }
 
     public boolean runScript(MpvScripts.Item item) {
@@ -234,125 +254,174 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
 
     @Override
     public SubtitleSelectionState getSubtitleSelectionState() {
-        return player.getSubtitleSelectionState();
+        // Degraded: no getSubtitleSelectionState / secondary-track
+        // API on the old AAR. The primary selection is derived from
+        // the player's current tracks at the app layer; the requested
+        // secondary selection is remembered but never active, and no
+        // secondary candidates are offered.
+        return new SubtitleSelectionState(primaryTextSelection(), null, requestedSecondarySelection, List.of(), false);
+    }
+
+    @Nullable
+    private TrackSelectionOverride primaryTextSelection() {
+        for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
+            if (group.getType() != C.TRACK_TYPE_TEXT) continue;
+            for (int i = 0; i < group.length; i++) {
+                if (group.isTrackSelected(i)) return new TrackSelectionOverride(group.getMediaTrackGroup(), i);
+            }
+        }
+        return null;
     }
 
     @Override
     public SubtitleContent getSubtitleContent(TrackSelectionOverride selection) {
-        return player.getSubtitleContentForSelection(selection);
+        // Degraded: no whole-track subtitle content on mpv.
+        return SubtitleContent.UNSUPPORTED;
     }
 
     @Override
     public SubtitleOffsets getSubtitleOffsets() {
-        return player.getSubtitleOffsets();
+        return subtitleOffsets;
     }
 
     @Override
     public void setSubtitleOffsets(SubtitleOffsets offsets) {
-        player.setSubtitleOffsets(offsets);
+        // Degraded: stored at the app layer only; the old AAR cannot
+        // shift mpv subtitle timing, and supportsSubtitleOffsets()
+        // is false so the offset panel stays disabled on mpv.
+        subtitleOffsets = offsets == null ? SubtitleOffsets.ZERO : offsets;
     }
 
     @Override
     public boolean supportsSubtitleOffsets() {
-        return true;
+        return false;
     }
 
     @Override
     public void setSubtitleContentEnabled(boolean enabled) {
-        player.setSubtitleContentEnabled(enabled);
+        // Degraded: no subtitle content extraction to enable.
     }
 
     @Override
     public boolean supportsSubtitleTranscript() {
-        return true;
+        return false;
     }
 
     @Override
     public boolean canRetrySubtitleContent(Format format) {
-        return player.canRetrySubtitleContent(format);
+        return false;
     }
 
     @Override
     public void retrySubtitleContent(Format format) {
-        player.retrySubtitleContent(format);
+        // Degraded: see getSubtitleContent.
     }
 
     @Override
     public void setSecondarySubtitleSelection(@Nullable TrackSelectionOverride selection) {
-        int mode = SubtitleSetting.getSecondaryMode();
-        applySecondarySubtitleMode(mode);
-        if (mode != SubtitleSetting.SECONDARY_MODE_DEFAULT) player.setSecondaryTextTrackSelectionOverride(selection);
+        // Degraded: dual subtitles cannot be rendered by the old
+        // AAR; the request is remembered for state reporting only.
+        requestedSecondarySelection = SubtitleSetting.getSecondaryMode() == SubtitleSetting.SECONDARY_MODE_DEFAULT ? null : selection;
     }
 
     @Override
     public void restoreSecondarySubtitleSelection(@Nullable TrackSelectionOverride selection) {
-        player.setSecondaryTextTrackAutoSelectionEnabled(false);
-        player.setSecondaryTextTrackSelectionOverride(selection);
+        requestedSecondarySelection = selection;
     }
 
     @Override
     public void prepareForNewMedia() {
-        applySecondarySubtitleMode(SubtitleSetting.getSecondaryMode());
+        requestedSecondarySelection = null;
     }
 
     @Nullable
     @Override
     public SubtitleTrackInfo getSubtitleTrackInfo(TrackSelectionOverride selection) {
-        return player.getSubtitleTrackInfo(selection);
+        // App-layer replacement: a sidecar subtitle declared on the
+        // current media item is still whole-file readable for
+        // translation; embedded tracks have no extraction or live
+        // output path on the old AAR.
+        Uri external = getExternalSubtitleUri(selection);
+        return external == null ? SubtitleTrackInfo.liveOnly(SubtitleTrackInfo.LiveOutput.NONE) : SubtitleTrackInfo.external(external);
     }
 
     @Override
     public SubtitleTrackInfo.LiveOutput getSubtitleLiveOutput(TrackSelectionOverride selection) {
-        return player.getSubtitleLiveOutput(selection);
+        return SubtitleTrackInfo.LiveOutput.NONE;
     }
 
     @Override
     public Runnable observeSubtitleText(TrackSelectionOverride selection, Consumer<String> listener) {
-        return player.observeSubtitleText(selection, listener);
+        // Degraded: no live subtitle text observation on mpv, so
+        // live text translation never receives cues here.
+        return () -> {
+        };
     }
 
     @Override
     public Runnable observeBitmapSubtitleOutput(TrackSelectionOverride selection, Consumer<CueGroup> listener) {
-        return player.observeBitmapSubtitleOutput(selection, listener);
+        // Degraded: no live bitmap subtitle observation on mpv, so
+        // bitmap OCR translation never receives cues here.
+        return () -> {
+        };
     }
 
     @Nullable
     @Override
     public Uri getExternalSubtitleUri(TrackSelectionOverride selection) {
-        return player.getExternalSubtitleUri(selection);
+        if (selection == null || selection.trackIndices.size() != 1) return null;
+        MediaItem item = player.getCurrentMediaItem();
+        if (item == null || item.localConfiguration == null) return null;
+        Format format = selection.mediaTrackGroup.getFormat(selection.trackIndices.get(0));
+        for (MediaItem.SubtitleConfiguration subtitle : item.localConfiguration.subtitleConfigurations) {
+            if (subtitle.id != null && subtitle.id.equals(format.id)) return subtitle.uri;
+        }
+        return null;
     }
 
     @Override
     public boolean canAddTranslatedSubtitle() {
-        int state = player.getPlaybackState();
-        return (state == Player.STATE_READY || state == Player.STATE_BUFFERING) && player.canAddSubtitle();
+        // Degraded: no addSubtitleUnselected on the old AAR, so a
+        // translated subtitle cannot be published unselected (the
+        // one-argument addSubtitle would hijack the primary track).
+        return false;
     }
 
     @Override
     public boolean addTranslatedSubtitle(MediaItem.SubtitleConfiguration subtitle, Consumer<@NullableType TrackSelectionOverride> onCompleted) {
-        return player.addSubtitleUnselected(subtitle, onCompleted);
+        return false;
     }
 
     @Override
     public void setEnding(long endingMs) {
-        player.setEndTrimDurationMs(endingMs);
+        // Degraded: no end-trim on the old AAR. The ending value is
+        // kept by PlayerManager/PlaySpec and the app-layer ending
+        // check (VodPlaybackController) still ends playback; only
+        // the player's own trimmed timeline is missing.
     }
 
     @Override
     public boolean isEndingManaged() {
-        return player.isEndTrimManaged();
+        return false;
     }
 
     @Override
     public long getOriginalDurationMs() {
-        return player.getUntrimmedDurationMs();
+        // No trimming happens, so the player duration already is the
+        // original duration; TIME_UNSET makes PlayerManager use it.
+        return C.TIME_UNSET;
     }
 
     @Override
     public SubtitleAddition addSubtitle(Sub sub, Consumer<Boolean> onCompleted) {
         int state = player.getPlaybackState();
         if (state != Player.STATE_READY && state != Player.STATE_BUFFERING) return SubtitleAddition.REJECTED;
-        return player.addSubtitle(MediaItemFactory.buildSubConfig(sub), selection -> onCompleted.accept(selection != null)) ? SubtitleAddition.SUBMITTED : SubtitleAddition.REJECTED;
+        // One-argument addSubtitle is what the old AAR has; it has
+        // no completion callback, so the boolean result is reported
+        // synchronously instead of on track publication.
+        boolean added = player.addSubtitle(MediaItemFactory.buildSubConfig(sub));
+        if (added) onCompleted.accept(true);
+        return added ? SubtitleAddition.SUBMITTED : SubtitleAddition.REJECTED;
     }
 
     @Override
@@ -406,7 +475,9 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     public boolean setMediaItem(PlaySpec spec, long startPositionMs) {
         effect.applyVideoEffect();
         effect.clearAudioEffect();
-        player.setDiscDataSourceFactory(ExoMediaSourceFactory.createDataSourceFactory(spec.getHeaders(), spec.getAuth()));
+        // Degraded: no setDiscDataSourceFactory on the old AAR, so
+        // disc/ISO playback on mpv does not get the app data source
+        // with the spec's headers/auth.
         player.setMediaItem(createMediaItem(spec), startPositionMs);
         setEnding(spec.getEnding());
         return true;
@@ -425,10 +496,5 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     @Override
     public ErrorAction handleError(PlaybackException e) {
         return ErrorAction.FATAL;
-    }
-
-    private void applySecondarySubtitleMode(int mode) {
-        if (mode == SubtitleSetting.SECONDARY_MODE_DEFAULT) player.resetSecondaryTextTrackSelection();
-        else player.setSecondaryTextTrackAutoSelectionEnabled(mode == SubtitleSetting.SECONDARY_MODE_AUTO);
     }
 }

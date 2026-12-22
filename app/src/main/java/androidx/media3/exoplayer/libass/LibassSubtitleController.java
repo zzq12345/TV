@@ -128,8 +128,9 @@ public final class LibassSubtitleController implements AutoCloseable {
         List<TrackSelectionOverride> candidates = new ArrayList<>();
         for (Tracks.Group group : player.getCurrentTracks().getGroups()) {
             if (group.getType() != C.TRACK_TYPE_TEXT) continue;
-            for (int i = 0; i < group.mediaTrackGroup.length; i++) {
-                TrackSelectionOverride override = new TrackSelectionOverride(group.mediaTrackGroup, i);
+            for (int i = 0; i < group.length; i++) {
+                TrackSelectionOverride override =
+                        new TrackSelectionOverride(group.getMediaTrackGroup(), i);
                 if (group.isTrackSelected(i)) selected.add(override);
                 else candidates.add(override);
             }

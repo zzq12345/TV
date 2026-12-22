@@ -3,13 +3,7 @@ package com.fongmi.android.tv.player.mpv;
 import android.content.pm.PackageManager;
 
 import androidx.annotation.Nullable;
-import androidx.media3.common.C;
 import androidx.media3.common.Player;
-import androidx.media3.datasource.DataSource;
-import androidx.media3.datasource.ProgressiveIsoCache;
-import androidx.media3.datasource.cache.Cache;
-import androidx.media3.datasource.cache.CacheDataSource;
-import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.mpvplayer.MpvAndroidOptions;
 import androidx.media3.mpvplayer.MpvPlayer;
 import androidx.media3.mpvplayer.MpvPlayerConfig;
@@ -18,19 +12,13 @@ import androidx.media3.ui.CaptionStyleCompat;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
-import com.fongmi.android.tv.player.exo.ExoMediaSourceFactory;
 import com.fongmi.android.tv.player.subtitle.ExternalFont;
-import com.fongmi.android.tv.player.subtitle.SubtitleFileContent;
-import com.fongmi.android.tv.player.subtitle.SubtitleTranslation;
 import com.fongmi.android.tv.player.track.TrackUtil;
 import com.fongmi.android.tv.setting.OutputSetting;
-import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.setting.PreloadSetting;
 import com.fongmi.android.tv.setting.SubtitleSetting;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
-import com.github.catvod.Proxy;
-import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Path;
 import com.github.catvod.utils.RuntimeModule;
 
@@ -42,21 +30,10 @@ import java.util.List;
 
 public final class MpvUtil {
 
-    private static final List<String> SUBTITLE_LAYOUT_OPTIONS = List.of(
-            "sub-font", "sub-font-file", "sub-font-size", "sub-font-size-em", "sub-font-provider", "sub-fonts-dir", "embeddedfonts",
-            "sub-color", "sub-back-color", "sub-border-style", "sub-outline-color", "sub-outline-size", "sub-shadow-offset",
-            "sub-spacing", "sub-line-spacing", "sub-blur", "sub-bold", "sub-italic", "sub-align-x", "sub-align-y", "sub-justify",
-            "sub-margin-x", "sub-margin-y", "sub-margin-y-offset", "sub-use-margins", "sub-ass-force-margins",
-            "sub-scale", "sub-scale-signs", "sub-scale-by-window", "sub-scale-with-window", "sub-ass-scale-with-window",
-            "sub-pos", "sub-offset-y", "secondary-sub-pos", "secondary-sub-offset-y", "secondary-sub-scale",
-            "sub-ass", "sub-ass-override", "secondary-sub-ass-override", "sub-ass-style-overrides", "sub-ass-styles", "sub-ass-justify",
-            "sub-ass-use-video-data", "sub-ass-video-aspect-override", "sub-ass-vsfilter-color-compat", "sub-vsfilter-bidi-compat", "sub-hinting", "sub-shaper");
-
     private static final String ASSET_CA_FILE = "cacert.pem";
-    private static final int SUBTITLE_REFERENCE_HEIGHT = 720;
-    private static final int SUBTITLE_BOTTOM_MARGIN = 29;
     private static final int VULKAN_1_2 = 0x00402000;
     private static String runtimeError;
+    private static boolean runtimeLoaded;
 
     public static boolean checkInstalled() {
         if (RuntimeModule.MPV.isInstalled()) return true;
@@ -66,6 +43,11 @@ public final class MpvUtil {
 
     public static boolean isAvailable() {
         try {
+            // Degraded: the NewTV2 mpv AAR has no
+            // MpvLibrary.setLibraryLoader, so the external runtime
+            // libraries are loaded from the app layer before the AAR
+            // is first touched instead of lazily by the AAR itself.
+            if (RuntimeModule.MPV.isInstalled()) loadRuntime();
             boolean available = MpvPlayer.isAvailable();
             if (available) runtimeError = null;
             return available;
@@ -80,9 +62,11 @@ public final class MpvUtil {
 
     public static boolean loadRuntime() {
         synchronized (RuntimeModule.MPV) {
+            if (runtimeLoaded) return true;
             try {
                 if (RuntimeModule.MPV.isRestartRequired()) throw new IllegalStateException(ResUtil.getString(R.string.module_restart));
                 RuntimeModule.MPV.load();
+                runtimeLoaded = true;
                 return true;
             } catch (IOException e) {
                 throw new IllegalStateException("Unable to prepare MPV module", e);
@@ -99,11 +83,13 @@ public final class MpvUtil {
     }
 
     static int getMotionFps() {
-        return getMotionFps(isVulkanSupported());
-    }
-
-    private static int getMotionFps(boolean vulkanSupported) {
-        return vulkanSupported ? OutputSetting.getMotionFps() : 0;
+        // Degraded: the NewTV2 mpv AAR has no motion interpolation
+        // (no setMotionInterpolationFps on the config builder, no
+        // runtime listener/fps getters on the player), so mpv frame
+        // interpolation is unavailable and must not force the
+        // gpu-next/vulkan output paths on. The saved motion
+        // preference still applies to the Exo engine.
+        return 0;
     }
 
     static MpvPlayer buildPlayer(Player.Listener listener, MpvPlayerConfig config) {
@@ -112,6 +98,7 @@ public final class MpvUtil {
         // nor the whole-track subtitle content loader can be handed
         // to the player. mpv hwdec stays with mpv config; subtitle
         // translation content still works on the Exo path.
+        if (RuntimeModule.MPV.isInstalled()) loadRuntime();
         MpvPlayer player = new MpvPlayer.Builder(App.get()).setConfig(config).build();
         player.setTrackSelectionParameters(TrackUtil.buildSelectionParameters(player.getTrackSelectionParameters().buildUpon()));
         player.addListener(listener);
@@ -122,22 +109,23 @@ public final class MpvUtil {
         player.setSubtitleOptions(buildSubtitleOptions(SubtitleSetting.getFont()));
     }
 
-    private static DataSource.Factory createDataSourceFactory() {
-        Cache cache = ExoMediaSourceFactory.getCache();
-        CacheDataSource.Factory factory = new CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(new OkHttpDataSource.Factory(OkHttp.player())).setCacheWriteDataSinkFactory(null).setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
-        return ProgressiveIsoCache.withDiskCache(factory, cache);
-    }
-
     static MpvPlayerConfig buildConfig(VideoOptions videoOptions) {
         ExternalFont.Item font = SubtitleSetting.getFont();
         File cacheDir = Path.mpvCache();
-        File defaultFontsDirectory = ExternalFont.getDirectory();
         ExternalFont.prepareAndroidFontConfig();
-        MpvPlayerConfig.Builder builder = new MpvPlayerConfig.Builder().setDataSourceFactory(createDataSourceFactory()).setDefaultFontDirectories(defaultFontsDirectory, defaultFontsDirectory).addConfigDirectory(Path.mpv());
-        builder.setSecondarySubtitleAutoSelectionExclusion(subtitle -> SubtitleTranslation.isTranslated(subtitle.id));
-        builder.setSubtitleLayoutDefaults(SUBTITLE_LAYOUT_OPTIONS, SUBTITLE_REFERENCE_HEIGHT * SubtitleSetting.DEFAULT_TEXT_SIZE_FRACTION, SUBTITLE_BOTTOM_MARGIN);
+        // Degraded: the NewTV2 MpvPlayerConfig.Builder has no
+        // setDataSourceFactory (mpv fetches streams itself instead of
+        // through the app cache/OkHttp data source), no
+        // setDefaultFontDirectories / addConfigDirectory (the mpv
+        // config directory and default font directory are not handed
+        // over, so user mpv.conf there is not picked up through this
+        // path), no setSecondarySubtitleAutoSelectionExclusion, no
+        // setSubtitleLayoutDefaults and no setProxyUrl (mpv does not
+        // go through the local proxy). Core playback, TLS CA,
+        // subtitle options, Android options and disk cache below are
+        // the parts the old AAR does support.
+        MpvPlayerConfig.Builder builder = new MpvPlayerConfig.Builder();
         addAndroidOptions(builder, cacheDir, videoOptions);
-        builder.setProxyUrl("http://127.0.0.1:" + Proxy.getPort() + "/proxy?");
         builder.addTlsCaFileFromAsset(App.get(), ASSET_CA_FILE, Path.files(ASSET_CA_FILE)).addAndroidSubtitleOptions(App.get(), buildSubtitleOptions(font));
         if (PreloadSetting.isEnabled()) builder.addDiskCacheOptions(cacheDir, PreloadSetting.getTimeSeconds());
         return builder.build();
@@ -154,7 +142,7 @@ public final class MpvUtil {
 
     static VideoOptions getVideoOptions() {
         boolean vulkanSupported = isVulkanSupported();
-        int fps = getMotionFps(vulkanSupported);
+        int fps = getMotionFps();
         boolean motion = fps > 0;
         return new VideoOptions(fps, OutputSetting.isMpvGpuNext() || motion, vulkanSupported && (OutputSetting.isMpvVulkan() || motion), vulkanSupported);
     }
@@ -163,21 +151,26 @@ public final class MpvUtil {
         MpvAndroidOptions.Builder options = new MpvAndroidOptions.Builder().setShaderCacheDirectory(shaderCacheDirectory).setAudioPassthroughEnabled(OutputSetting.isAudioPassThrough()).setDolbyVisionOutputPolicy(OutputSetting.getDolbyVisionOutputPolicy());
         options.setGpuNextEnabled(videoOptions.gpuNext());
         options.setVulkanEnabled(videoOptions.vulkan());
-        config.addAndroidDefaults(options.build()).setMotionInterpolationFps(videoOptions.motionFps()).setAllowMotionInterpolationOutputChange(videoOptions.vulkanSupported());
+        // Degraded: no setMotionInterpolationFps /
+        // setAllowMotionInterpolationOutputChange on the old builder
+        // (see getMotionFps).
+        config.addAndroidDefaults(options.build());
     }
 
     record VideoOptions(int motionFps, boolean gpuNext, boolean vulkan, boolean vulkanSupported) {}
 
     static MpvSubtitleOptions buildSubtitleOptions(@Nullable ExternalFont.Item font) {
+        // Degraded: the NewTV2 MpvSubtitleOptions.Builder has no
+        // setVerticalOffset (subtitle vertical position setting does
+        // not apply on mpv), no setBitmapSubtitleBrightness, no
+        // secondary-subtitle position/offset/ASS-override setters
+        // (dual-subtitle layout does not apply) and no
+        // setFontFamily/setFontFile (the selected external font does
+        // not apply to mpv subtitles). Position, scale and caption
+        // style below are supported.
         MpvSubtitleOptions.Builder builder = new MpvSubtitleOptions.Builder();
         builder.setPosition(100.0);
-        builder.setVerticalOffset(SubtitleSetting.getPosition());
         builder.setScale(SubtitleSetting.getAppliedScale());
-        builder.setBitmapSubtitleBrightness(SubtitleSetting.getBitmapBrightness());
-        builder.setSecondarySubtitlePosition(100.0);
-        builder.setSecondaryVerticalOffset(100.0 - SubtitleSetting.getSecondaryPosition());
-        builder.setSecondaryAssStyleOverride(SubtitleSetting.isStyleForced());
-        if (font != null) builder.setFontFamily(font.familyName()).setFontFile(font.subtitleFontFile());
         setCaptionStyle(builder);
         return builder.build();
     }
@@ -195,7 +188,10 @@ public final class MpvUtil {
             builder.setSystemCaptionStyle();
         } else {
             CaptionStyleCompat style = SubtitleSetting.getStyle();
-            builder.setDefaultStyle(style.foregroundColor, style.backgroundColor, style.edgeType, style.edgeColor, style.edgeWidth, style.shadowOffset);
+            // Degraded: public CaptionStyleCompat has no edgeWidth /
+            // shadowOffset fields; the app-layer subtitle settings
+            // supply the closest values instead.
+            builder.setDefaultStyle(style.foregroundColor, style.backgroundColor, style.edgeType, style.edgeColor, SubtitleSetting.getEdgeWidth(), SubtitleSetting.getShadow());
         }
     }
 }

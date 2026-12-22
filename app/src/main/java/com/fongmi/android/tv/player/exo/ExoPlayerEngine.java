@@ -1,6 +1,7 @@
 package com.fongmi.android.tv.player.exo;
 
 import android.net.Uri;
+import android.os.Handler;
 import android.util.Log;
 
 import androidx.annotation.NonNull;
@@ -51,7 +52,9 @@ import com.fongmi.android.tv.server.LogSession;
 import com.fongmi.android.tv.setting.OutputSetting;
 import com.google.gson.JsonObject;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import okhttp3.WebSocket;
 
@@ -73,6 +76,7 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
     @Nullable private Runnable audioOutputListener;
     private EventLogger eventLogger;
     private PlaySpec preloadSpec;
+    private SubtitleOffsets subtitleOffsets = SubtitleOffsets.ZERO;
     private EndTrimMediaSource endingSource;
 
     public ExoPlayerEngine(Player.Listener listener) {
@@ -321,32 +325,91 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
     public SubtitleAddition addSubtitle(Sub sub, Consumer<Boolean> onCompleted) {
         int state = player.getPlaybackState();
         if (navigation.isStarted() || (state != Player.STATE_READY && state != Player.STATE_BUFFERING)) return SubtitleAddition.REJECTED;
-        return switch (player.getSideloadedSubtitleSupport()) {
-            case DYNAMIC_ADDITION -> addSideloadedSubtitle(sub, onCompleted);
-            case MEDIA_ITEM_CONFIGURATION -> SubtitleAddition.MEDIA_ITEM_CONFIGURATION;
-            case UNAVAILABLE -> SubtitleAddition.REJECTED;
-        };
-    }
-
-    private SubtitleAddition addSideloadedSubtitle(Sub sub, Consumer<Boolean> onCompleted) {
-        MediaItem.SubtitleConfiguration subtitle = MediaItemFactory.buildSubConfig(sub, C.SELECTION_FLAG_AUTOSELECT);
-        return player.addSideloadedSubtitle(subtitle, true, true, group -> onCompleted.accept(group != null)) ? SubtitleAddition.SUBMITTED : SubtitleAddition.REJECTED;
+        // Degraded: public ExoPlayer has no getSideloadedSubtitleSupport /
+        // addSideloadedSubtitle, so a subtitle cannot be added to the
+        // running playback. Always take the MEDIA_ITEM_CONFIGURATION
+        // path: PlayerManager stores the subtitle on the spec and
+        // restarts playback with it in the MediaItem's
+        // subtitleConfigurations (brief rebuffer instead of a seamless
+        // dynamic addition).
+        return SubtitleAddition.MEDIA_ITEM_CONFIGURATION;
     }
 
     @Override
     public void cancelPendingSubtitleSelection() {
-        player.cancelPendingSideloadedSubtitleSelection();
+        // Degraded: public ExoPlayer has no
+        // cancelPendingSideloadedSubtitleSelection and there is no
+        // pending dynamic selection to cancel (see addSubtitle);
+        // PlayerManager's revision guard drops stale completions.
     }
 
     @Override
     public boolean canAddTranslatedSubtitle() {
         int state = player.getPlaybackState();
-        return !navigation.isStarted() && (state == Player.STATE_READY || state == Player.STATE_BUFFERING) && player.isCurrentMediaItemSeekable() && !player.isCurrentMediaItemLive() && player.canAddSideloadedSubtitle();
+        // Degraded: public ExoPlayer has no canAddSideloadedSubtitle;
+        // the remaining state checks gate the MediaItem rebuild below.
+        return !navigation.isStarted() && (state == Player.STATE_READY || state == Player.STATE_BUFFERING) && player.isCurrentMediaItemSeekable() && !player.isCurrentMediaItemLive();
     }
 
     @Override
     public boolean addTranslatedSubtitle(MediaItem.SubtitleConfiguration subtitle, Consumer<@NullableType TrackSelectionOverride> onCompleted) {
-        return player.addSideloadedSubtitle(subtitle, false, group -> onCompleted.accept(group == null ? null : new TrackSelectionOverride(group, 0)));
+        // Degraded: public ExoPlayer has no addSideloadedSubtitle, so the
+        // translated subtitle is added by rebuilding the current
+        // MediaItem with it appended to subtitleConfigurations and
+        // resuming at the current position. This re-prepares playback
+        // (brief rebuffer, ending-trim/preload wrapping of the previous
+        // MediaSource is lost) instead of adding a track seamlessly.
+        MediaItem current = player.getCurrentMediaItem();
+        if (current == null || current.localConfiguration == null || navigation.isStarted()) return false;
+        List<MediaItem.SubtitleConfiguration> subtitles = new ArrayList<>();
+        for (MediaItem.SubtitleConfiguration existing : current.localConfiguration.subtitleConfigurations) {
+            if (!Objects.equals(existing.id, subtitle.id)) subtitles.add(existing);
+        }
+        subtitles.add(subtitle);
+        long positionMs = Math.max(0, player.getCurrentPosition());
+        Player.Listener[] listener = new Player.Listener[1];
+        boolean[] completed = {false};
+        Consumer<@NullableType TrackSelectionOverride> completeOnce = selection -> {
+            if (completed[0]) return;
+            completed[0] = true;
+            player.removeListener(listener[0]);
+            onCompleted.accept(selection);
+        };
+        listener[0] = new Player.Listener() {
+            @Override
+            public void onTracksChanged(@NonNull Tracks tracks) {
+                TrackSelectionOverride selection = findSubtitleSelection(tracks, subtitle);
+                if (selection == null) return;
+                completeOnce.accept(selection);
+            }
+
+            @Override
+            public void onPlayerError(@NonNull PlaybackException error) {
+                completeOnce.accept(null);
+            }
+        };
+        player.addListener(listener[0]);
+        // If the rebuilt item never surfaces the subtitle track (load
+        // failure without a player error), fail the publication instead
+        // of leaving it pending forever.
+        new Handler(player.getApplicationLooper()).postDelayed(() -> completeOnce.accept(null), 15_000);
+        player.setMediaItem(current.buildUpon().setSubtitleConfigurations(subtitles).build(), positionMs);
+        player.prepare();
+        return true;
+    }
+
+    @Nullable
+    private static TrackSelectionOverride findSubtitleSelection(Tracks tracks, MediaItem.SubtitleConfiguration subtitle) {
+        for (Tracks.Group group : tracks.getGroups()) {
+            if (group.getType() != C.TRACK_TYPE_TEXT) continue;
+            for (int i = 0; i < group.length; i++) {
+                Format format = group.getTrackFormat(i);
+                if (subtitle.id != null && subtitle.id.equals(format.id)) {
+                    return new TrackSelectionOverride(group.getMediaTrackGroup(), i);
+                }
+            }
+        }
+        return null;
     }
 
     @Override
@@ -431,7 +494,10 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
 
     @Override
     public void bindPlayerView(PlayerView playerView) {
-        playerView.setBackendPlayer(player);
+        // Degraded: public PlayerView has no setBackendPlayer; the view
+        // is bound to the navigation player by the activity and video
+        // output goes through that wrapper, so there is no separate
+        // backend player to register here.
         subtitles.bindPlayerView(playerView);
     }
 
@@ -457,17 +523,22 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
 
     @Override
     public SubtitleOffsets getSubtitleOffsets() {
-        return player.getSubtitleOffsets();
+        return subtitleOffsets;
     }
 
     @Override
     public void setSubtitleOffsets(SubtitleOffsets offsets) {
-        player.setSubtitleOffsets(offsets);
+        // Degraded: public ExoPlayer has no get/setSubtitleOffsets, so
+        // the value is only kept app-side and does not shift subtitle
+        // rendering on the Exo engine.
+        subtitleOffsets = offsets == null ? SubtitleOffsets.ZERO : offsets;
     }
 
     @Override
     public boolean supportsSubtitleOffsets() {
-        return true;
+        // Degraded: see setSubtitleOffsets; reporting unsupported hides
+        // the offset panel instead of offering a control with no effect.
+        return false;
     }
 
     @Override

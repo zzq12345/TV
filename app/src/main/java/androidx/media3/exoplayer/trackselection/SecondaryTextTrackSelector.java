@@ -1,6 +1,7 @@
 package androidx.media3.exoplayer.trackselection;
 
 import android.content.Context;
+import android.util.Pair;
 
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
@@ -9,8 +10,11 @@ import androidx.media3.common.TrackGroup;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.exoplayer.ExoPlaybackException;
+import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.exoplayer.RendererCapabilities;
+import androidx.media3.exoplayer.RendererConfiguration;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.upstream.BandwidthMeter;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 
 import java.lang.ref.WeakReference;
@@ -75,55 +79,84 @@ public final class SecondaryTextTrackSelector extends DefaultTrackSelector {
                 ? defaultDelegate.buildUponParameters() : super.buildUponParameters();
     }
 
+    /**
+     * The delegate performs the actual selection, so parameters are
+     * forwarded to it; its invalidation reaches the player because
+     * {@link #init} registers the same listener on the delegate. This
+     * selector's own parameter state is synced back in
+     * {@link #onParametersActivated}.
+     */
     @Override
-    public void setParameters(Parameters parameters) {
-        super.setParameters(parameters);
-        if (delegate instanceof DefaultTrackSelector defaultDelegate) {
-            defaultDelegate.setParameters(parameters);
-        }
+    public void setParameters(TrackSelectionParameters parameters) {
+        delegate.setParameters(parameters);
     }
 
+    @Override
     public void setParameters(Parameters.Builder parametersBuilder) {
         setParameters(parametersBuilder.build());
     }
 
-    /** See DecodeTrackSelector.setParameters(TrackSelectionParameters). */
-    public void setParameters(
-            androidx.media3.common.TrackSelectionParameters parameters) {
-        if (parameters instanceof Parameters defaultParameters) {
-            setParameters(defaultParameters);
-        } else if (delegate instanceof DecodeTrackSelector decodeDelegate) {
-            decodeDelegate.setParameters(parameters);
-            invalidateTrackSelections();
-        }
+    @Override
+    public void init(InvalidationListener listener, BandwidthMeter bandwidthMeter) {
+        super.init(listener, bandwidthMeter);
+        // The delegate is created fresh for this selector by Factory
+        // and is never handed to a player directly, so initialise it
+        // here: it needs the bandwidth meter for adaptive selection
+        // and the listener so parameter/decoder-mode changes made
+        // directly on the delegate (the session holds references to
+        // it) invalidate the player's selections.
+        delegate.init(listener, bandwidthMeter);
+    }
+
+    @Override
+    public void onParametersActivated(@Nullable TrackSelectionParameters parameters) {
+        super.onParametersActivated(parameters);
+        delegate.onParametersActivated(parameters);
+    }
+
+    @Override
+    public void release() {
+        delegate.release();
+        super.release();
     }
 
     /** Forces track reselection (e.g. after secondary state changes). */
     public void invalidateTrackSelections() {
-        invalidate();
+        invalidate(null);
     }
 
+    /**
+     * Public MappingTrackSelector hook (the player-facing selectTracks
+     * is final). The delegate's own hook is invoked directly -- same
+     * package, so the protected method is accessible -- preserving
+     * decoder-mode (ffmpeg renderer move) and preload-audio behaviour;
+     * the secondary text selection is then filled in.
+     */
     @Override
-    protected TrackSelection[] selectTracks(
-            RendererCapabilities[] rendererCapabilities,
-            TrackGroupArray[] rendererTrackGroupArrays,
+    protected Pair<RendererConfiguration[], ExoTrackSelection[]> selectTracks(
+            MappedTrackInfo mappedTrackInfo,
+            @RendererCapabilities.Capabilities int[][][] rendererFormatSupports,
+            @RendererCapabilities.AdaptiveSupport int[] rendererMixedMimeTypeAdaptationSupport,
             MediaSource.MediaPeriodId mediaPeriodId,
             Timeline timeline) throws ExoPlaybackException {
-        TrackSelectionResult result = delegate.selectTracks(
-                rendererCapabilities, rendererTrackGroupArrays, mediaPeriodId, timeline);
-        TrackSelection[] selections = result.selections.clone();
-        applySecondaryTextSelection(selections, rendererCapabilities, rendererTrackGroupArrays);
-        return selections;
+        Pair<RendererConfiguration[], ExoTrackSelection[]> result =
+                delegate instanceof DefaultTrackSelector defaultDelegate
+                        ? defaultDelegate.selectTracks(mappedTrackInfo, rendererFormatSupports,
+                                rendererMixedMimeTypeAdaptationSupport, mediaPeriodId, timeline)
+                        : super.selectTracks(mappedTrackInfo, rendererFormatSupports,
+                                rendererMixedMimeTypeAdaptationSupport, mediaPeriodId, timeline);
+        ExoTrackSelection[] selections = result.second.clone();
+        applySecondaryTextSelection(selections, mappedTrackInfo);
+        return Pair.create(result.first, selections);
     }
 
     private void applySecondaryTextSelection(
-            TrackSelection[] selections,
-            RendererCapabilities[] rendererCapabilities,
-            TrackGroupArray[] rendererTrackGroupArrays) {
+            ExoTrackSelection[] selections,
+            MappedTrackInfo mappedTrackInfo) {
         int primaryIndex = -1;
         int secondaryIndex = -1;
-        for (int i = 0; i < rendererCapabilities.length; i++) {
-            if (rendererCapabilities[i].getTrackType() != C.TRACK_TYPE_TEXT) continue;
+        for (int i = 0; i < mappedTrackInfo.getRendererCount(); i++) {
+            if (mappedTrackInfo.getRendererType(i) != C.TRACK_TYPE_TEXT) continue;
             if (primaryIndex == -1) primaryIndex = i;
             else {
                 secondaryIndex = i;
@@ -131,7 +164,7 @@ public final class SecondaryTextTrackSelector extends DefaultTrackSelector {
             }
         }
         if (secondaryIndex == -1 || selections[secondaryIndex] != null) return;
-        TrackGroupArray textGroups = rendererTrackGroupArrays[secondaryIndex];
+        TrackGroupArray textGroups = mappedTrackInfo.getTrackGroups(secondaryIndex);
         TrackSelectionOverride override = factory.getSecondaryTextTrackSelectionOverride();
         if (override != null && !override.trackIndices.isEmpty()) {
             for (int i = 0; i < textGroups.length; i++) {
@@ -144,7 +177,7 @@ public final class SecondaryTextTrackSelector extends DefaultTrackSelector {
             return;
         }
         if (!factory.isSecondaryTextTrackAutoSelectionEnabled()) return;
-        TrackSelection primary = primaryIndex == -1 ? null : selections[primaryIndex];
+        ExoTrackSelection primary = primaryIndex == -1 ? null : selections[primaryIndex];
         if (primary == null || primary.length() == 0) return;
         Format primaryFormat = primary.getFormat(0);
         FixedTrackSelection fallback = null;
@@ -154,9 +187,8 @@ public final class SecondaryTextTrackSelector extends DefaultTrackSelector {
                 if (group == primary.getTrackGroup() && j == primary.getIndexInTrackGroup(0)) continue;
                 Format format = group.getFormat(j);
                 if ((format.selectionFlags & C.SELECTION_FLAG_FORCED) != 0) continue;
-                int support = RendererCapabilities.getFormatSupport(
-                        rendererCapabilities[secondaryIndex].supportsFormat(format));
-                if (support != RendererCapabilities.FORMAT_HANDLED) continue;
+                int support = mappedTrackInfo.getTrackSupport(secondaryIndex, i, j);
+                if (support != C.FORMAT_HANDLED) continue;
                 FixedTrackSelection candidate = new FixedTrackSelection(group, j);
                 if (!Objects.equals(format.language, primaryFormat.language)) {
                     selections[secondaryIndex] = candidate;

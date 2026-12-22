@@ -282,11 +282,13 @@ public class SubtitleSetting {
     }
 
     private static CaptionStyleCompat createCaptionStyle(int foregroundColor, int backgroundColor, int edgeType, int edgeColor, float edgeWidth, float shadowOffset) {
-        return new CaptionStyleCompat(foregroundColor, backgroundColor, Color.TRANSPARENT, edgeType, edgeColor, null, edgeWidth, shadowOffset);
+        // Degraded: public CaptionStyleCompat has no edgeWidth/shadowOffset;
+        // edge width and shadow settings do not apply to Exo subtitles.
+        return new CaptionStyleCompat(foregroundColor, backgroundColor, Color.TRANSPARENT, edgeType, edgeColor, null);
     }
 
     private static CaptionStyleCompat withTypeface(CaptionStyleCompat style, @Nullable Typeface typeface) {
-        if (typeface != null) style = new CaptionStyleCompat(style.foregroundColor, style.backgroundColor, style.windowColor, style.edgeType, style.edgeColor, typeface, style.edgeWidth, style.shadowOffset);
+        if (typeface != null) style = new CaptionStyleCompat(style.foregroundColor, style.backgroundColor, style.windowColor, style.edgeType, style.edgeColor, typeface);
         return style;
     }
 
@@ -295,10 +297,13 @@ public class SubtitleSetting {
         subtitleView.setStyle(getStyle());
         subtitleView.setApplyEmbeddedStyles(!isStyleForced());
         subtitleView.setApplyEmbeddedFontSizes(true);
-        subtitleView.setBitmapSubtitleBrightness(getBitmapBrightness());
-        subtitleView.setBottomPaddingFraction(DEFAULT_BOTTOM_PADDING);
-        subtitleView.setTextSizeScale(getAppliedScale(), (float) DEFAULT_TEXT_SIZE_FRACTION);
-        subtitleView.setBottomPosition(getBottomPosition(false));
+        // Degraded: public SubtitleView has no setBitmapSubtitleBrightness
+        // (bitmap subtitle brightness setting does not apply), no
+        // setTextSizeScale (approximated with setFractionalTextSize), and
+        // no setBottomPosition (approximated with bottom padding fraction).
+        subtitleView.setFractionalTextSize((float) (DEFAULT_TEXT_SIZE_FRACTION * getAppliedScale()));
+        float bottom = DEFAULT_BOTTOM_PADDING + getBottomPosition(false);
+        subtitleView.setBottomPaddingFraction(Math.max(0f, Math.min(1f, bottom)));
     }
 
     public static void resetAdjust() {

@@ -93,8 +93,7 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             if (mediaItem.localConfiguration == null) return mediaItem;
             Uri uri = mediaItem.localConfiguration.uri;
             String mimeType = mediaItem.localConfiguration.mimeType;
-            String path = uri.getPath();
-            if (Util.inferContentType(path == null ? "" : path, mimeType) != C.CONTENT_TYPE_OTHER) {
+            if (Util.inferContentTypeForUriAndMimeType(uri, mimeType) != C.CONTENT_TYPE_OTHER) {
                 return mediaItem;
             }
             String scheme = uri.getScheme();

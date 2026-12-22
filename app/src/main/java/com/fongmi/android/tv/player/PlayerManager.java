@@ -32,7 +32,6 @@ import androidx.media3.exoplayer.hls.HlsPlaybackTimeline;
 import androidx.media3.exoplayer.iso.IsoDiscPreparation;
 import androidx.media3.exoplayer.text.SubtitleTrackInfo;
 import androidx.media3.exoplayer.text.SubtitleTrackInfo.LiveOutput;
-import androidx.media3.mpvplayer.MpvPlayer;
 import androidx.media3.transformer.AudioClipReader;
 import androidx.media3.ui.PlayerView;
 import androidx.media3.ui.danmaku.DanmakuConfig;
@@ -828,7 +827,11 @@ public class PlayerManager implements ParseCallback {
         if (item == null || !AudioClipReader.supports(item) || ConcatenatingUrl.matches(item.localConfiguration.uri.toString())) return null;
         if (!HlsPlaybackTimeline.canRead(source, item)) return null;
         TrackSelectionOverride track = AudioTranslationService.selectedAudioTrack(source.getCurrentTracks());
-        return track != null && source instanceof MpvPlayer mpv && mpv.isExternalAudioTrack(track) ? null : track;
+        // Degraded: no MpvPlayer.isExternalAudioTrack on the NewTV2
+        // AAR, so an external audio track cannot be excluded from
+        // prefetch translation here; it is returned like an embedded
+        // track and the clip reader decides downstream.
+        return track;
     }
 
     @Nullable

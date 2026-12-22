@@ -135,17 +135,22 @@ final class ExoPlayerSession {
     }
 
     void setDolbyVisionOutputPolicy(@DolbyVisionOutputPolicy.Mode int policy) {
-        if (dolbyVisionOutputPolicy == policy) return;
-        preloadManager.setDolbyVisionOutputPolicy(policy);
-        player.setDolbyVisionOutputPolicy(policy);
-        dolbyVisionOutputPolicy = policy;
+        // Degraded: public ExoPlayer/DefaultPreloadManager have no
+        // setDolbyVisionOutputPolicy, so the policy cannot change on the
+        // running player. The field deliberately keeps the build-time
+        // value: hasPlaybackSettingsChanged() then reports a change and
+        // the engine is rebuilt for the next playback, where the
+        // renderers factory reads the new OutputSetting value. Until
+        // then the current playback keeps the old Dolby Vision policy.
     }
 
     void setAudioPassThrough(boolean enabled) {
-        if (audioPassThrough == enabled) return;
-        preloadManager.setAudioPassthroughEnabled(enabled);
-        player.setAudioPassthroughEnabled(enabled);
-        audioPassThrough = enabled;
+        // Degraded: public ExoPlayer/DefaultPreloadManager have no
+        // setAudioPassthroughEnabled, so passthrough cannot toggle on
+        // the running player. As above, the field keeps the build-time
+        // value so the next playback rebuilds the engine and the
+        // renderers factory picks up the new OutputSetting value; the
+        // current playback keeps the old passthrough behaviour.
     }
 
     void setTunnelingEnabled(boolean enabled) {
@@ -274,7 +279,10 @@ final class ExoPlayerSession {
             onPreloadReady(mediaItem);
         }
 
-        @Override
+        // Degraded: public PreloadManagerListener has no onPreloadPaused
+        // callback, so this is never invoked; preload readiness is only
+        // signalled via onCompleted (a paused preload just stays unused
+        // until it completes or is cleared).
         public void onPreloadPaused(@NonNull MediaItem mediaItem) {
             onPreloadReady(mediaItem);
         }

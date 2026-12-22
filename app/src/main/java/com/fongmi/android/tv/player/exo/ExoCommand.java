@@ -1,5 +1,7 @@
 package com.fongmi.android.tv.player.exo;
 
+import android.view.View;
+
 import androidx.media3.common.C;
 import androidx.media3.common.MediaChapter;
 import androidx.media3.common.Player;
@@ -12,10 +14,20 @@ import com.fongmi.android.tv.player.PlayerManager;
 import com.fongmi.android.tv.setting.SpeedSetting;
 
 import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
 
 public final class ExoCommand {
 
     private static final long CHAPTER_RESTART_THRESHOLD_MS = 5_000;
+
+    // Degraded: public PlayerView has no get/setVideoTransform or
+    // get/setVideoAspectRatioOverride. The transform/aspect state is kept
+    // app-side per PlayerView and approximated by scaling the video
+    // surface view (see applyVideoTransform). It resets when the
+    // PlayerView is recreated and does not affect subtitles/overlay.
+    private static final Map<PlayerView, VideoTransform> VIDEO_TRANSFORMS = new WeakHashMap<>();
+    private static final Map<PlayerView, Float> VIDEO_ASPECT_RATIOS = new WeakHashMap<>();
 
     public enum Result {
         APPLIED, UNAVAILABLE, UNSUPPORTED
@@ -40,16 +52,18 @@ public final class ExoCommand {
         switch (parsed.property) {
             case "video-scale-x", "video-scale-y" -> {
                 if (playerView == null || playerView.getPlayer() != player || playerView.getVideoSurfaceView() == null) return Result.UNAVAILABLE;
-                VideoTransform current = playerView.getVideoTransform();
+                VideoTransform current = VIDEO_TRANSFORMS.getOrDefault(playerView, new VideoTransform(1, 1, 0, 0));
                 boolean horizontal = parsed.property.equals("video-scale-x");
                 float scale = (float) propertyValue(parsed, horizontal ? current.scaleX : current.scaleY);
-                playerView.setVideoTransform(new VideoTransform(horizontal ? scale : current.scaleX,
+                VIDEO_TRANSFORMS.put(playerView, new VideoTransform(horizontal ? scale : current.scaleX,
                         horizontal ? current.scaleY : scale, current.panX, current.panY));
+                applyVideoTransform(playerView, player);
             }
             case "video-aspect-override" -> {
                 if (playerView == null || playerView.getPlayer() != player || playerView.getVideoSurfaceView() == null) return Result.UNAVAILABLE;
-                float aspectRatio = (float) propertyValue(parsed, playerView.getVideoAspectRatioOverride());
-                playerView.setVideoAspectRatioOverride(aspectRatio);
+                float aspectRatio = (float) propertyValue(parsed, VIDEO_ASPECT_RATIOS.getOrDefault(playerView, 0.0f));
+                VIDEO_ASPECT_RATIOS.put(playerView, aspectRatio);
+                applyVideoTransform(playerView, player);
             }
             case "seek" -> {
                 if (!player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) || !player.isCurrentMediaItemSeekable()) return Result.UNAVAILABLE;
@@ -95,6 +109,30 @@ public final class ExoCommand {
             }
         }
         return Result.APPLIED;
+    }
+
+    // Approximates the private VideoTransform/aspect-override by scaling
+    // the video surface view around its centre. The aspect override is
+    // folded into the horizontal scale relative to the video's native
+    // aspect ratio, which assumes the surface currently shows the video
+    // at that ratio (resize mode fit); with zoom/fill modes, or before
+    // the video size is known, the result is only approximate. Pan is
+    // applied as a translation relative to the surface size.
+    private static void applyVideoTransform(PlayerView playerView, Player player) {
+        View surface = playerView.getVideoSurfaceView();
+        if (surface == null) return;
+        VideoTransform transform = VIDEO_TRANSFORMS.getOrDefault(playerView, new VideoTransform(1, 1, 0, 0));
+        float aspectRatio = VIDEO_ASPECT_RATIOS.getOrDefault(playerView, 0.0f);
+        float aspectScaleX = 1.0f;
+        if (aspectRatio > 0 && player.getVideoSize().width > 0 && player.getVideoSize().height > 0) {
+            float nativeRatio = player.getVideoSize().width * player.getVideoSize().pixelWidthHeightRatio
+                    / player.getVideoSize().height;
+            if (nativeRatio > 0) aspectScaleX = aspectRatio / nativeRatio;
+        }
+        surface.setScaleX(transform.scaleX * aspectScaleX);
+        surface.setScaleY(transform.scaleY);
+        surface.setTranslationX(transform.panX * surface.getWidth());
+        surface.setTranslationY(transform.panY * surface.getHeight());
     }
 
     private static Result executeAudioTrack(Player player, Parsed parsed) {
