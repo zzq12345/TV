@@ -65,7 +65,7 @@ public final class TimedPcmBuffer {
             Chunk first = chunks.peekFirst();
             firstEndUs = first == null ? endUs : first.endUs();
         }
-        if (listener != null) listener.accept(firstEndUs);
+        if (listener != null) listener.onTimestamp(firstEndUs);
     }
 
     /** Oldest queued chunk without removing it, or null if empty. */
