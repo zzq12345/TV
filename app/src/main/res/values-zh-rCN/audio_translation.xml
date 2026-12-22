@@ -42,4 +42,12 @@
     <string name="audio_translation_live_realtime_only">直播音轨翻译需要实时服务（OpenAI、豆包、Gemini 或自定义服务），仅支持预取的服务无法翻译直播频道。</string>
     <string name="audio_translation_install_silero">请在模块管理中安装 Silero，以使用 OpenAI 音轨预取。</string>
 
+    <string name="translation_current_speech">翻译语音（音轨）</string>
+
+    <string name="audio_translation_setup_service">设置音轨翻译服务</string>
+
+    <string name="translation_setup_service">设置字幕翻译服务</string>
+
+    <string name="audio_translation_realtime_only">语音翻译需要实时服务（OpenAI、豆包、Gemini 或自定义服务）并填入其 API 密钥；此版本无法使用仅支持预取的服务。</string>
+
 </resources>

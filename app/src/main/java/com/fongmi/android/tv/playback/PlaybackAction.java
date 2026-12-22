@@ -97,7 +97,11 @@ public final class PlaybackAction {
     }
 
     private static boolean hasTextTrack(PlayerManager player) {
-        return player != null && (player.haveTrack(C.TRACK_TYPE_TEXT) || player.isVod());
+        // Also show the subtitle button when there is only an audio
+        // track (e.g. a live channel without subtitles): its
+        // translation entry opens speech (audio-track) translation,
+        // which needs no subtitle track.
+        return player != null && (player.haveTrack(C.TRACK_TYPE_TEXT) || player.isVod() || player.haveTrack(C.TRACK_TYPE_AUDIO));
     }
 
     private static boolean hasAudioTrack(PlayerManager player) {

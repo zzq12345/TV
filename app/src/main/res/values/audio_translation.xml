@@ -43,4 +43,12 @@
     <string name="audio_translation_live_realtime_only">Live audio translation needs a realtime service (OpenAI, Doubao, Gemini, or a custom service). Prefetch-only services cannot translate live channels.</string>
     <string name="audio_translation_install_silero">Install Silero in Module management to use OpenAI audio prefetch.</string>
 
+    <string name="translation_current_speech">Translate speech (audio track)</string>
+
+    <string name="audio_translation_setup_service">Set up an audio translation service</string>
+
+    <string name="translation_setup_service">Set up a subtitle translation service</string>
+
+    <string name="audio_translation_realtime_only">Speech translation needs a realtime service (OpenAI, Doubao, Gemini, or a custom service) with its API key. Prefetch-only services cannot be used in this build.</string>
+
 </resources>

@@ -38,6 +38,7 @@ import com.fongmi.android.tv.setting.AudioTranslationSetting;
 import com.fongmi.android.tv.setting.SubtitleTranslationSetting;
 import com.fongmi.android.tv.setting.SubtitleTranslationSetting.Service;
 import com.fongmi.android.tv.ui.activity.PlaybackActivity;
+import com.fongmi.android.tv.ui.activity.TranslationServicesActivity;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.SliderUtil;
 import com.fongmi.android.tv.utils.SubtitleOffsetUtil;
@@ -65,7 +66,7 @@ public final class TrackTranslationDialog {
 
     private final PlaybackActivity activity;
     private final PlayerManager player;
-    private final boolean audioTrack;
+    private boolean audioTrack;
     private final long playbackAttempt;
     @Nullable private final String playbackId;
     private final Deque<Step> history = new ArrayDeque<>();
@@ -85,7 +86,10 @@ public final class TrackTranslationDialog {
     private TrackTranslationDialog(PlaybackActivity activity, PlayerManager player, @C.TrackType int type) {
         this.activity = activity;
         this.player = player;
-        this.audioTrack = type == C.TRACK_TYPE_AUDIO;
+        // Opened from the subtitle button with no subtitle track to
+        // translate: go straight to speech (audio-track) translation,
+        // which needs no subtitles at all.
+        this.audioTrack = opensAudioTranslation(player, type);
         this.playbackAttempt = player.getPlaybackAttempt();
         this.playbackId = player.getPlaybackId();
     }
@@ -93,10 +97,26 @@ public final class TrackTranslationDialog {
     static boolean canShow(PlayerManager player, @C.TrackType int type) {
         if (player.isReleased()) return false;
         return switch (type) {
-            case C.TRACK_TYPE_AUDIO -> player.haveTrack(C.TRACK_TYPE_AUDIO) || player.isAudioSubtitleTranslationEnabled();
-            case C.TRACK_TYPE_TEXT -> player.hasActiveTextSubtitleTranslation() || player.getSubtitleTranslationScope() != null;
+            case C.TRACK_TYPE_AUDIO -> canShowAudio(player);
+            // The subtitle entry also offers speech translation, so it
+            // stays available for videos/channels without subtitles.
+            case C.TRACK_TYPE_TEXT -> hasTextTranslation(player) || canShowAudio(player);
             default -> false;
         };
+    }
+
+    private static boolean canShowAudio(PlayerManager player) {
+        return player.haveTrack(C.TRACK_TYPE_AUDIO) || player.isAudioSubtitleTranslationEnabled();
+    }
+
+    private static boolean hasTextTranslation(PlayerManager player) {
+        return player.hasActiveTextSubtitleTranslation() || player.getSubtitleTranslationScope() != null;
+    }
+
+    /** Whether the translation entry for this track type opens speech translation. */
+    static boolean opensAudioTranslation(PlayerManager player, @C.TrackType int type) {
+        if (type == C.TRACK_TYPE_AUDIO) return true;
+        return type == C.TRACK_TYPE_TEXT && !hasTextTranslation(player) && canShowAudio(player);
     }
 
     static boolean show(PlaybackActivity activity, PlayerManager player, @C.TrackType int type) {
@@ -115,6 +135,23 @@ public final class TrackTranslationDialog {
         return audioTrack ? audioPage(state) : subtitlePage(state);
     }
 
+    private void switchToAudio() {
+        audioTrack = true;
+        history.clear();
+        renderRoot(R.id.translationCurrentAudio);
+    }
+
+    private void openTranslationServices(boolean audio) {
+        if (sheet != null) sheet.dismiss();
+        TranslationServicesActivity.start(activity, audio);
+    }
+
+    private static boolean isServiceSetupHelp(@StringRes int help) {
+        return help == R.string.audio_translation_enable_service
+                || help == R.string.audio_translation_live_realtime_only
+                || help == R.string.audio_translation_realtime_only;
+    }
+
     private Page subtitlePage(PlaybackState state) {
         SubtitleTranslationScope scope = player.getSubtitleTranslationScope();
         boolean translateSubtitles = hasSubtitleService();
@@ -122,6 +159,8 @@ public final class TrackTranslationDialog {
         boolean canStart = canStartSubtitles(state, scope, target, translateSubtitles);
         List<Choice> choices = new ArrayList<>();
         if (canStart) choices.add(new Choice(R.id.translationCurrentSubtitles, activity.getString(R.string.translation_current_subtitles), this::startQuickSubtitles));
+        if (canShowAudio(player) && !player.isAudioSubtitleTranslationEnabled()) choices.add(new Choice(R.id.translationCurrentAudio, activity.getString(R.string.translation_current_speech), this::switchToAudio));
+        if (!translateSubtitles && scope != null) choices.add(new Choice(R.id.translationSetupService, activity.getString(R.string.translation_setup_service), () -> openTranslationServices(false)));
         if (state.liveSubtitles() || canStart) addTargetLanguage(choices, R.id.translationLanguage, subtitleTargetLanguage(), this::onSubtitleTargetLanguage);
         if (scope != null) addTrackOptions(choices, trackOptions(scope, target, translateSubtitles));
         int help = choices.isEmpty() && scope != null && !translateSubtitles ? R.string.translation_no_service : 0;
@@ -137,7 +176,8 @@ public final class TrackTranslationDialog {
     private Page audioPage(PlaybackState state) {
         List<Choice> choices = new ArrayList<>();
         AudioTranslationService service = state.audioService();
-        if (service != null && !state.translatingAudio()) choices.add(new Choice(R.id.translationCurrentAudio, activity.getString(R.string.translation_current_audio), this::startCurrentAudio));
+        if (service != null && !state.translatingAudio()) choices.add(new Choice(R.id.translationCurrentAudio, activity.getString(R.string.translation_current_speech), this::startCurrentAudio));
+        if (service == null && !state.translatingAudio() && isServiceSetupHelp(state.audioHelp())) choices.add(new Choice(R.id.translationSetupService, activity.getString(R.string.audio_translation_setup_service), () -> openTranslationServices(true)));
         if (service != null || state.translatingAudio()) addTargetLanguage(choices, R.id.translationAudioTargetLanguage, audioTargetLanguage(), this::onAudioTargetLanguage);
         addAudioSourceLanguage(choices, service);
         return new Page(R.string.audio_translation_title, choices, state.audioHelp());
@@ -616,14 +656,23 @@ public final class TrackTranslationDialog {
     @StringRes
     private int audioTranslationHelp() {
         if (player.isOpenAiPrefetchMissingSilero()) return R.string.audio_translation_install_silero;
-        if (!player.canPrefetchAudioTranslation()) {
+        // Speech recognition is cloud-only in this build (the local
+        // Silero module is voice-activity detection, not ASR), so a
+        // configured+enabled audio service with its API key is the
+        // first gate; say so before blaming PCM capture.
+        boolean anyReady = AudioTranslationSetting.getOptions().stream().anyMatch(AudioTranslationSetting.ServiceOption::isReady);
+        if (!anyReady) return player.isLive() ? R.string.audio_translation_live_realtime_only : R.string.audio_translation_enable_service;
+        if (!player.canPrefetchAudioTranslation() && !player.isAudioSubtitleTranslationPending()) {
             int error = player.getAudioSubtitleTranslationError();
             if (error != 0) return error;
         }
         // Live channels can only use realtime services; a ready
-        // prefetch-only service (e.g. Cloudflare) cannot translate them.
+        // prefetch-only service (e.g. Cloudflare) cannot translate
+        // them. In this build prefetch extraction is unavailable, so
+        // the same applies to VOD.
         if (player.isLive()) return R.string.audio_translation_live_realtime_only;
-        return R.string.audio_translation_enable_service;
+        boolean realtimeReady = AudioTranslationSetting.getOptions().stream().anyMatch(option -> option.isReady() && option.service().supportsRealtime());
+        return realtimeReady ? R.string.audio_translation_enable_service : R.string.audio_translation_realtime_only;
     }
 
     private void updateTranslationStatus() {

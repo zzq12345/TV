@@ -12,6 +12,7 @@
     <item name="translationTrackOptions" type="id" />
     <item name="translationAudioLanguage" type="id" />
     <item name="translationAudioTargetLanguage" type="id" />
+    <item name="translationSetupService" type="id" />
 
     <item name="episodeDivider" type="id" />
 

@@ -220,6 +220,16 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
     }
 
     @Override
+    public boolean isAudioSubtitleTranslationPending() {
+        // Shim degradation: CapturingAudioProcessor only learns the
+        // PCM format in configure(), so before the first audio buffer
+        // (buffering, paused at start, right after a channel change)
+        // its status is PENDING. That must not block starting speech
+        // translation the way passthrough/tunneling do.
+        return translationTap.getStatus() == androidx.media3.common.audio.PlaybackPcmCapture.Status.PENDING;
+    }
+
+    @Override
     public AudioSubtitleTranslation getAudioSubtitleTranslation() {
         return audioTranslation;
     }

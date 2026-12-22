@@ -318,9 +318,13 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     }
 
     private void addVideo(Result result) {
-        Style style = isSimpleUi() ? Style.list() : result.getStyle(getHome().getStyle());
-        if (style.isList()) mAdapter.addAll(mAdapter.size(), result.getList());
-        else addGrid(result.getList(), style);
+        // Home recommendations always use the multi-column poster grid (the
+        // 5.9.3 presentation), in both home UI modes. The simple UI only
+        // hides the logo, clock and history row; it must not force the
+        // full-width list rows, and neither may a site-declared list style.
+        Style style = result.getStyle(getHome().getStyle());
+        if (style.isList()) style = Style.rect();
+        addGrid(result.getList(), style);
     }
 
     private void addGrid(List<Vod> items, Style style) {

@@ -153,6 +153,17 @@ public interface PlayerEngine {
         return R.string.audio_translation_pcm;
     }
 
+    /**
+     * True when realtime audio translation cannot report a final PCM
+     * status yet (the audio sink has not been configured with a PCM
+     * format), as opposed to PCM capture being unavailable. Starting
+     * translation is still allowed: the capture session waits for the
+     * first PCM stream instead of failing up front.
+     */
+    default boolean isAudioSubtitleTranslationPending() {
+        return false;
+    }
+
     void release();
 
     default List<DecoderMode> getSupportedDecoderModes(@C.TrackType int trackType) {

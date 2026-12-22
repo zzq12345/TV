@@ -154,6 +154,7 @@ public final class TrackDialog extends BaseBottomSheetDialog implements Player.L
         boolean visible = TrackTranslationDialog.canShow(player, type);
         boolean restoreFocus = !visible && binding.translate.hasFocus();
         binding.translate.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (visible) binding.translate.setContentDescription(getText(TrackTranslationDialog.opensAudioTranslation(player, type) ? R.string.translation_current_speech : R.string.translation_current_subtitles));
         if (restoreFocus) binding.setting.requestFocus();
     }
 

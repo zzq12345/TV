@@ -827,6 +827,15 @@ public class PlayerManager implements ParseCallback {
         return engine != null && hasAudioSubtitleSource() ? engine.getAudioSubtitleTranslationError() : R.string.audio_translation_pcm;
     }
 
+    /** PCM status not known yet; speech translation may still start and wait for PCM. */
+    public boolean isAudioSubtitleTranslationPending() {
+        return engine != null && hasAudioSubtitleSource() && engine.isAudioSubtitleTranslationPending();
+    }
+
+    private boolean canRealtimeAudioTranslation() {
+        return getAudioSubtitleTranslationError() == 0 || isAudioSubtitleTranslationPending();
+    }
+
     public String getAudioTranslationTrackLanguage(AudioTranslationService service) {
         return player == null ? "" : service.trackLanguage(AudioTranslationService.selectedAudioLanguage(player.getCurrentTracks()));
     }
@@ -914,7 +923,7 @@ public class PlayerManager implements ParseCallback {
     @Nullable
     public AudioTranslationService getPreferredAudioTranslationService() {
         if (!hasAudioSubtitleSource()) return null;
-        List<AudioTranslationService> services = getAudioTranslationServices(canPrefetchAudioTranslation(), getAudioSubtitleTranslationError() == 0);
+        List<AudioTranslationService> services = getAudioTranslationServices(canPrefetchAudioTranslation(), canRealtimeAudioTranslation());
         return services.isEmpty() ? null : services.get(0);
     }
 
@@ -931,7 +940,7 @@ public class PlayerManager implements ParseCallback {
     public List<Route> getAudioTranslationRoutes(AudioTranslationService first, String sourceLanguage, String targetLanguage) {
         if (!hasAudioSubtitleSource()) return List.of();
         boolean canPrefetch = canPrefetchAudioTranslation();
-        boolean canRealtime = getAudioSubtitleTranslationError() == 0;
+        boolean canRealtime = canRealtimeAudioTranslation();
         List<AudioTranslationService> services = getAudioTranslationServices(canPrefetch, canRealtime);
         if (services.isEmpty() || services.get(0) != first) return List.of();
         return Route.forPlayback(services, canPrefetch, canRealtime, sourceLanguage, AudioTranslationService.selectedAudioLanguage(player.getCurrentTracks()), targetLanguage);
@@ -1021,7 +1030,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     private boolean startRealtimeAudioTranslation(AudioTranslationService.Selection selection, AudioSubtitleTranslation.FailureListener failed) {
-        if (!selection.service().supportsRealtime() || getAudioSubtitleTranslationError() != 0) return false;
+        if (!selection.service().supportsRealtime() || !canRealtimeAudioTranslation()) return false;
         List<String> languages = selection.service().sourceLanguages();
         if (!languages.isEmpty() && !languages.contains(selection.sourceLanguage())) return false;
         AudioSubtitleTranslation translation = getAudioSubtitleTranslation();
@@ -1219,7 +1228,7 @@ public class PlayerManager implements ParseCallback {
                 carry.audioRoutes = null;
             } else {
                 AudioTranslationSource source = getAudioTranslationSource();
-                if (source == null || getAudioSubtitleTranslationError() != 0) {
+                if (source == null || !canRealtimeAudioTranslation()) {
                     // Audio track not selected yet, or PCM capture not
                     // ready on the new channel/engine; retry shortly.
                     pending = true;
