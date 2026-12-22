@@ -292,7 +292,7 @@
     <string name="setting_reset_app">重置App</string>
     <string name="setting_reset_app_title">重置App?</string>
     <string name="setting_reset_app_message">所有数据将会被重置，App即将被关闭.</string>
-    <string name="setting_display">显示</string>
+    <string name="setting_display">屏显</string>
     <string name="setting_language_restart">语言将在重启后生效。</string>
     <string name="setting_home_buttons_restart">返回首页后生效。</string>
     <string name="setting_doh">DoH</string>
@@ -530,9 +530,11 @@
     </string-array>
 
     <string-array name="select_display">
-        <item>默认</item>
-        <item>简洁</item>
-        <item>完整</item>
+        <item>时间</item>
+        <item>网速</item>
+        <item>进度</item>
+        <item>标题</item>
+        <item>迷你</item>
     </string-array>
 
     <string-array name="select_scale">

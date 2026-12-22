@@ -549,9 +549,11 @@
     </string-array>
 
     <string-array name="select_display">
-        <item>Default</item>
-        <item>Simple</item>
-        <item>Full</item>
+        <item>Time</item>
+        <item>Speed</item>
+        <item>Progress</item>
+        <item>Title</item>
+        <item>Mini</item>
     </string-array>
 
     <string-array name="select_scale">

@@ -116,7 +116,18 @@ public class SettingCustomActivity extends BaseActivity {
         mBinding.languageText.setText(ResUtil.getStringArray(R.array.select_language)[CustomSetting.getLanguage()]);
         String dir = CustomSetting.getThunderCacheDir();
         mBinding.cacheDirText.setText(TextUtils.isEmpty(dir) ? getString(R.string.none) : dir);
-        mBinding.displayText.setText(ResUtil.getStringArray(R.array.select_display)[CustomSetting.getDisplay()]);
+        mBinding.displayText.setText(getDisplayText());
+    }
+
+    private String getDisplayText() {
+        String[] names = ResUtil.getStringArray(R.array.select_display);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < names.length; i++) {
+            if (!CustomSetting.isDisplayEnabled(1 << i)) continue;
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(names[i]);
+        }
+        return sb.length() == 0 ? getString(R.string.none) : sb.toString();
     }
 
     private String getHomeButtonsText() {
@@ -310,10 +321,22 @@ public class SettingCustomActivity extends BaseActivity {
     }
 
     private void onDisplay(View view) {
-        showChoice(R.string.setting_display, ResUtil.getStringArray(R.array.select_display), CustomSetting.getDisplay(), display -> {
-            CustomSetting.putDisplay(display);
-            refreshTexts();
-        });
+        // Multi-choice like home buttons: bit i of the mask is item i
+        // (time / speed / progress / title / mini).
+        String[] names = ResUtil.getStringArray(R.array.select_display);
+        boolean[] checked = new boolean[names.length];
+        for (int i = 0; i < names.length; i++) checked[i] = CustomSetting.isDisplayEnabled(1 << i);
+        new AlertDialog.Builder(this)
+                .setTitle(R.string.setting_display)
+                .setMultiChoiceItems(names, checked, (dialog, which, isChecked) -> checked[which] = isChecked)
+                .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                    int mask = 0;
+                    for (int i = 0; i < checked.length; i++) if (checked[i]) mask |= 1 << i;
+                    CustomSetting.putDisplayMask(mask);
+                    refreshTexts();
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     private void onReset(View view) {

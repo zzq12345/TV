@@ -25,10 +25,12 @@ import com.fongmi.android.tv.bean.Collect;
 import com.fongmi.android.tv.bean.Site;
 import com.fongmi.android.tv.databinding.ActivityCollectBinding;
 import com.fongmi.android.tv.model.SiteViewModel;
+import com.fongmi.android.tv.setting.CustomSetting;
 import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.ui.adapter.CollectAdapter;
 import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.fragment.CollectFragment;
+import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.google.gson.reflect.TypeToken;
 
@@ -67,6 +69,7 @@ public class CollectActivity extends BaseActivity {
         super.onNewIntent(intent);
         getIntent().putExtras(intent);
         mAdapter.clear();
+        setSites();
         setPager();
         search();
     }
@@ -123,7 +126,12 @@ public class CollectActivity extends BaseActivity {
     }
 
     private void setSites() {
-        mSites = VodConfig.get().getSites().stream().filter(Site::isSearchable).toList();
+        if (CustomSetting.isAggregatedSearch()) {
+            mSites = VodConfig.get().getSites().stream().filter(Site::isSearchable).toList();
+        } else {
+            Site home = VodConfig.get().getHome();
+            mSites = !home.isEmpty() && home.isSearchable() ? List.of(home) : List.of();
+        }
     }
 
     private void setPager() {
@@ -131,10 +139,13 @@ public class CollectActivity extends BaseActivity {
     }
 
     private void search() {
-        if (mSites.isEmpty()) return;
+        mBinding.result.setText(getString(R.string.collect_result, getKeyword()));
+        if (mSites.isEmpty()) {
+            Notify.show(R.string.collect_no_site);
+            return;
+        }
         mAdapter.add(Collect.all());
         mBinding.pager.getAdapter().notifyDataSetChanged();
-        mBinding.result.setText(getString(R.string.collect_result, getKeyword()));
         mViewModel.searchContent(mSites, getKeyword(), false);
     }
 

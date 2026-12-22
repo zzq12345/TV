@@ -9,9 +9,14 @@
     <string name="home_setting">Setting</string>
     <string name="home_history">History</string>
     <string name="home_recommend">Recommend</string>
+    <string name="home_site_locked">Home site is locked. Unlock it in Personal settings to switch sites.</string>
+    <string name="home_history_empty">No watch history yet</string>
+    <string name="home_history_hidden">Watch history is not shown on Home</string>
+    <string name="home_cast_ready">Cast receiver is on. Cast from your phone to this device.</string>
 
     <!-- Collect -->
     <string name="collect_result">Search results for <xliff:g name="name">%s</xliff:g></string>
+    <string name="collect_no_site">No searchable site. Turn on Aggregated search or switch the home site.</string>
 
     <string name="dialog_action_site_searchable">Choose searchable sites</string>
     <string name="dialog_action_site_changeable">Choose switchable sites</string>

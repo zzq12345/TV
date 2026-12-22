@@ -2,12 +2,16 @@ package com.fongmi.android.tv.player.extractor;
 
 import android.content.ContentResolver;
 import android.net.Uri;
+import android.os.Environment;
+import android.provider.DocumentsContract;
+import android.util.Log;
 
 import com.fongmi.android.tv.Constant;
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Episode;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.exception.ExtractException;
+import com.fongmi.android.tv.setting.CustomSetting;
 import com.fongmi.android.tv.utils.FileUtil;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.TorrentUrl;
@@ -37,6 +41,7 @@ import okhttp3.Request;
 
 public class Thunder implements Source.Extractor {
 
+    private static final String TAG = Thunder.class.getSimpleName();
     private static final List<String> SCHEMES = List.of("magnet", "thunder", "ed2k", "ftp");
     private static final int SDK_TASK_CAPACITY = 20;
     private static final int PLAYBACK_TASK_CAPACITY = 2;
@@ -47,6 +52,82 @@ public class Thunder implements Source.Extractor {
     private ThunderRuntime runtime() {
         if (runtime == null) runtime = RuntimeModule.THUNDER.entry(ThunderRuntime.class);
         return runtime;
+    }
+
+    /**
+     * Task directory handed to the Thunder runtime as its savePath. Uses the
+     * user-picked cache dir from personal settings when it resolves to a
+     * writable real path; otherwise falls back to the default cache dir so
+     * playback never breaks because of a stale or unusable setting.
+     */
+    private static File taskDirectory(String name) throws IOException {
+        File custom = customRoot();
+        if (custom != null) {
+            File directory = new File(custom, name).getCanonicalFile();
+            if (ensureDirectory(directory)) return directory;
+            Log.w(TAG, "Custom thunder cache dir is not writable, using default: " + directory);
+        }
+        return Path.thunder(name).getCanonicalFile();
+    }
+
+    private static boolean ensureDirectory(File directory) {
+        if (!directory.isDirectory()) directory.mkdirs();
+        return directory.isDirectory() && directory.canWrite();
+    }
+
+    /**
+     * Resolves the stored thunder_cache_dir value to a real directory, or
+     * null when unset/unresolvable/not writable. The native engine only
+     * understands filesystem paths, so a SAF tree URI is mapped back to its
+     * external-storage path (primary volume or /storage/<volume>); tree URIs
+     * from other providers have no real path and are rejected. Note the SAF
+     * grant itself does not give the native engine write access: writing to
+     * the mapped path still relies on the app's storage permission, which is
+     * why writability is probed here and any failure falls back to default.
+     */
+    private static File customRoot() {
+        String value = CustomSetting.getThunderCacheDir();
+        if (value == null || value.trim().isEmpty()) return null;
+        try {
+            File file = resolveCustomRoot(value.trim());
+            if (file == null) {
+                Log.w(TAG, "Custom thunder cache dir cannot be mapped to a real path, using default: " + value);
+                return null;
+            }
+            File root = file.getCanonicalFile();
+            if (File.separator.equals(root.getPath()) || (root.exists() && !root.isDirectory()) || !ensureDirectory(root)) {
+                Log.w(TAG, "Custom thunder cache dir is not a writable directory, using default: " + root);
+                return null;
+            }
+            return root;
+        } catch (IOException | RuntimeException e) {
+            Log.w(TAG, "Custom thunder cache dir is unusable, using default: " + value, e);
+            return null;
+        }
+    }
+
+    private static File resolveCustomRoot(String value) {
+        if (value.startsWith(File.separator)) return new File(value);
+        Uri uri = Uri.parse(value);
+        if (ContentResolver.SCHEME_FILE.equalsIgnoreCase(uri.getScheme())) {
+            String path = uri.getPath();
+            return path == null || path.isEmpty() ? null : new File(path);
+        }
+        if (!ContentResolver.SCHEME_CONTENT.equalsIgnoreCase(uri.getScheme())
+                || !"com.android.externalstorage.documents".equals(uri.getAuthority())
+                || !DocumentsContract.isTreeUri(uri)) return null;
+        String[] split = DocumentsContract.getTreeDocumentId(uri).split(":", 2);
+        String rest = split.length > 1 ? split[1] : "";
+        if ("primary".equalsIgnoreCase(split[0])) {
+            return rest.isEmpty() ? Environment.getExternalStorageDirectory() : new File(Environment.getExternalStorageDirectory(), rest);
+        }
+        return rest.isEmpty() ? new File("/storage", split[0]) : new File("/storage/" + split[0], rest);
+    }
+
+    private static boolean isUnder(File file, File root) throws IOException {
+        String rootPath = root.getCanonicalPath();
+        String prefix = rootPath.endsWith(File.separator) ? rootPath : rootPath + File.separator;
+        return file.getPath().startsWith(prefix);
     }
 
     @Override
@@ -144,7 +225,7 @@ public class Thunder implements Source.Extractor {
 
     private synchronized PlaybackTask createTask(String url, Selection selection) throws IOException {
         if (Thread.currentThread().isInterrupted()) throw new CancellationException();
-        File directory = selection == null ? Path.thunder(Crypto.md5(url)).getCanonicalFile() : selection.torrent().getParentFile();
+        File directory = selection == null ? taskDirectory(Crypto.md5(url)) : selection.torrent().getParentFile();
         cancelPending();
         if (playing != null && playing.directory().equals(directory)) stopPlaying(false);
         ThunderRuntime.Task task = selection == null ? runtime().addThunderTask(url, directory) : runtime().addTorrentTask(selection.torrent(), directory, selection.index());
@@ -172,8 +253,12 @@ public class Thunder implements Source.Extractor {
         if (path == null || path.isEmpty() || name == null || name.isEmpty() || index < 0) throw new IllegalArgumentException("Invalid torrent play URI");
         File torrent = new File(path).getCanonicalFile();
         File parent = torrent.getParentFile();
-        String root = Path.thunder().getCanonicalPath() + File.separator;
-        if (parent == null || !parent.getPath().startsWith(root)) throw new IllegalArgumentException("Torrent is outside Thunder task directory");
+        // Accept both the default root and the current custom root, so
+        // episodes parsed before a custom dir was set still play. Episodes
+        // parsed under a previous custom root need a re-parse after the
+        // setting changes.
+        File custom = customRoot();
+        if (parent == null || (!isUnder(parent, Path.thunder()) && (custom == null || !isUnder(parent, custom)))) throw new IllegalArgumentException("Torrent is outside Thunder task directory");
         File media = new File(parent, name).getCanonicalFile();
         if (!media.getPath().startsWith(parent.getPath() + File.separator)) throw new IllegalArgumentException("Torrent filename escapes task directory");
         return new Selection(torrent, media, index);
@@ -309,7 +394,7 @@ public class Thunder implements Source.Extractor {
         @Override
         public List<Episode> call() throws Exception {
             if (Thread.interrupted()) throw new InterruptedException();
-            File directory = Path.thunder(Crypto.md5(url)).getCanonicalFile();
+            File directory = taskDirectory(Crypto.md5(url));
             ParseLock lock = retainParseLock(directory);
             try {
                 return parseLocked(directory, lock);

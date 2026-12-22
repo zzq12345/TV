@@ -193,14 +193,39 @@ public class CustomSetting {
         return Arrays.asList(value.split(",")).contains(key);
     }
 
-    // ---- display mode (OKTV option list was not recoverable; stored only) ----
+    // ---- display overlay ("屏顯"): multi-choice bitmask, key stays "display" ----
+    // OKTV screenshot confirms this is multi-choice, not single-choice:
+    // time (checked by default), speed, progress (checked by default),
+    // title, mini. The earlier single-choice 0-2 reconstruction was wrong.
 
-    public static int getDisplay() {
-        return Math.clamp(Prefers.getInt("display", 0), 0, 2);
+    public static final int DISPLAY_TIME = 1;
+    public static final int DISPLAY_SPEED = 1 << 1;
+    public static final int DISPLAY_PROGRESS = 1 << 2;
+    public static final int DISPLAY_TITLE = 1 << 3;
+    public static final int DISPLAY_MINI = 1 << 4;
+    public static final int DISPLAY_ALL = DISPLAY_TIME | DISPLAY_SPEED | DISPLAY_PROGRESS | DISPLAY_TITLE | DISPLAY_MINI;
+    public static final int DISPLAY_DEFAULT = DISPLAY_TIME | DISPLAY_PROGRESS;
+
+    /**
+     * Migration: legacy single-choice values 0-2 stored under "display"
+     * cannot be mapped onto the bitmask (0 would mean "nothing checked",
+     * 1/2 would mean time / speed only), so until the user saves the new
+     * multi-choice once (marked by the internal "display_v2" flag) any
+     * stored value is treated as never-saved and the OKTV default
+     * (time + progress) is returned. The external key name is unchanged.
+     */
+    public static int getDisplayMask() {
+        if (!Prefers.getPrefers().contains("display_v2")) return DISPLAY_DEFAULT;
+        return Prefers.getInt("display", DISPLAY_DEFAULT) & DISPLAY_ALL;
     }
 
-    public static void putDisplay(int display) {
-        Prefers.put("display", Math.clamp(display, 0, 2));
+    public static void putDisplayMask(int mask) {
+        Prefers.put("display", mask & DISPLAY_ALL);
+        Prefers.put("display_v2", true);
+    }
+
+    public static boolean isDisplayEnabled(int bit) {
+        return (getDisplayMask() & bit) != 0;
     }
 
     // ---- language: 0 English, 1 Simplified Chinese, 2 Traditional Chinese ----

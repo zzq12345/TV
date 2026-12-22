@@ -9,9 +9,14 @@
     <string name="home_setting">設定</string>
     <string name="home_history">最近觀看</string>
     <string name="home_recommend">更新推薦</string>
+    <string name="home_site_locked">首頁站源已鎖定，請到個性設定解鎖後再切換</string>
+    <string name="home_history_empty">尚無最近觀看</string>
+    <string name="home_history_hidden">首頁目前不顯示最近觀看</string>
+    <string name="home_cast_ready">投屏接收已開啟，可從手機投屏到此裝置</string>
 
     <!-- Collect -->
     <string name="collect_result">「<xliff:g name="name">%s</xliff:g>」的搜尋結果</string>
+    <string name="collect_no_site">沒有可搜尋的站源，請開啟聚合搜尋或切換首頁站源</string>
 
     <string name="dialog_action_site_searchable">設定可搜尋站源</string>
     <string name="dialog_action_site_changeable">設定可換源站源</string>

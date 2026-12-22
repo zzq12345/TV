@@ -10,6 +10,7 @@ import android.view.View;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
 import androidx.core.splashscreen.SplashScreen;
 import androidx.leanback.widget.ArrayObjectAdapter;
 import androidx.leanback.widget.FocusHighlight;
@@ -45,6 +46,7 @@ import com.fongmi.android.tv.event.RefreshEvent;
 import com.fongmi.android.tv.setting.CustomSetting;
 import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.impl.Callback;
+import com.fongmi.android.tv.impl.ConfigListener;
 import com.fongmi.android.tv.model.SiteViewModel;
 import com.fongmi.android.tv.player.extractor.Source;
 import com.fongmi.android.tv.playback.ExternalPlayback;
@@ -56,6 +58,7 @@ import com.fongmi.android.tv.ui.base.BaseActivity;
 import com.fongmi.android.tv.ui.custom.CustomRowPresenter;
 import com.fongmi.android.tv.ui.custom.CustomSelector;
 import com.fongmi.android.tv.ui.custom.CustomTitleView;
+import com.fongmi.android.tv.ui.dialog.ConfigDialog;
 import com.fongmi.android.tv.ui.dialog.LocalConnectDialog;
 import com.fongmi.android.tv.ui.dialog.SiteDialog;
 import com.fongmi.android.tv.ui.presenter.FuncPresenter;
@@ -81,7 +84,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
-public class HomeActivity extends BaseActivity implements CustomTitleView.Listener, VodPresenter.OnClickListener, FuncPresenter.OnClickListener, HistoryPresenter.OnClickListener {
+public class HomeActivity extends BaseActivity implements CustomTitleView.Listener, VodPresenter.OnClickListener, FuncPresenter.OnClickListener, HistoryPresenter.OnClickListener, ConfigListener {
 
     private static final String STATE_ACTION_HANDLED = "action_handled";
     private static volatile int instanceCount;
@@ -101,6 +104,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     private boolean actionReady;
     private Result mResult;
     private Clock mClock;
+    private int mHomeUi;
 
     private Site getHome() {
         return VodConfig.get().getHome();
@@ -108,6 +112,10 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     private Config getConfig() {
         return VodConfig.get().getConfig();
+    }
+
+    private boolean isSimpleUi() {
+        return mHomeUi == CustomSetting.HOME_UI_SIMPLE;
     }
 
     @Override
@@ -142,7 +150,12 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     protected void initView(Bundle savedInstanceState) {
         if (savedInstanceState == null || !savedInstanceState.getBoolean(STATE_ACTION_HANDLED)) pendingAction = getIntent();
         mResult = Result.empty();
+        mHomeUi = CustomSetting.getHomeUi();
         mClock = Clock.create(mBinding.clock);
+        if (isSimpleUi()) {
+            mBinding.logo.setVisibility(View.GONE);
+            mBinding.clock.setVisibility(View.GONE);
+        }
         mBinding.progressLayout.showProgress();
         Updater.get().start(this, false);
         setRecyclerView();
@@ -207,7 +220,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     private void setAdapter() {
         mHistoryAdapter = new ArrayObjectAdapter(mPresenter = new HistoryPresenter(this));
         mAdapter.add(new ListRow(mFuncAdapter = new ArrayObjectAdapter(new FuncPresenter(this))));
-        mAdapter.add(R.string.home_history);
+        if (!isSimpleUi()) mAdapter.add(R.string.home_history);
         mAdapter.add(R.string.home_recommend);
     }
 
@@ -305,7 +318,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     }
 
     private void addVideo(Result result) {
-        Style style = result.getStyle(getHome().getStyle());
+        Style style = isSimpleUi() ? Style.list() : result.getStyle(getHome().getStyle());
         if (style.isList()) mAdapter.addAll(mAdapter.size(), result.getList());
         else addGrid(result.getList(), style);
     }
@@ -339,6 +352,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     }
 
     private void getHistory(boolean renew) {
+        if (isSimpleUi()) return;
         List<History> items = History.get();
         int historyIndex = getHistoryIndex();
         int recommendIndex = getRecommendIndex();
@@ -495,6 +509,10 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     public void showDialog() {
+        if (CustomSetting.isHomeSiteLock()) {
+            Notify.show(R.string.home_site_locked);
+            return;
+        }
         SiteDialog.create().show(this);
     }
 
@@ -505,12 +523,109 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     public void setSite(Site item) {
+        if (CustomSetting.isHomeSiteLock()) {
+            Notify.show(R.string.home_site_locked);
+            return;
+        }
         VodConfig.get().setHome(item);
     }
 
     @Override
+    public void setConfig(Config config) {
+        if (config.getUrl().startsWith("file")) PermissionUtil.requestFile(this, allGranted -> loadConfig(config));
+        else loadConfig(config);
+    }
+
+    private void loadConfig(Config config) {
+        VodConfig.load(config, new Callback() {
+            @Override
+            public void start() {
+                Notify.progress(getActivity());
+            }
+
+            @Override
+            public void success() {
+                Notify.dismiss();
+            }
+
+            @Override
+            public void error(String msg) {
+                Notify.dismiss();
+                Notify.show(msg);
+            }
+        });
+    }
+
+    private void onHomeMenuKey() {
+        performHomeMenuAction(CustomSetting.getHomeMenuKey());
+    }
+
+    private void performHomeMenuAction(int action) {
+        switch (action) {
+            case 1:
+                showDialog();
+                break;
+            case 2:
+                ConfigDialog.create().vod().show(this);
+                break;
+            case 3:
+                LiveActivity.start(this);
+                break;
+            case 4:
+                showHistorySection();
+                break;
+            case 5:
+                SearchActivity.start(this);
+                break;
+            case 6:
+                LocalConnectDialog.show(this, "push");
+                break;
+            case 7:
+                DLNARendererService.start(this);
+                Notify.show(R.string.home_cast_ready);
+                break;
+            case 8:
+                KeepActivity.start(this);
+                break;
+            case 9:
+                SettingActivity.start(this);
+                break;
+            default:
+                showOptionsDialog();
+                break;
+        }
+    }
+
+    private void showOptionsDialog() {
+        String[] labels = ResUtil.getStringArray(R.array.select_home_menu_key);
+        String[] items = Arrays.copyOfRange(labels, 1, labels.length);
+        new AlertDialog.Builder(this)
+                .setTitle(labels[0])
+                .setItems(items, (dialog, which) -> App.post(() -> performHomeMenuAction(which + 1)))
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private void showHistorySection() {
+        if (isSimpleUi() || !CustomSetting.isHomeHistory()) {
+            Notify.show(R.string.home_history_hidden);
+            return;
+        }
+        int index = getHistoryIndex();
+        if (index < 0 || index >= mAdapter.size() || !(mAdapter.get(index) instanceof ListRow)) {
+            Notify.show(R.string.home_history_empty);
+            return;
+        }
+        mBinding.recycler.setSelectedPosition(index);
+        mBinding.recycler.requestFocus();
+    }
+
+    @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (KeyUtil.isMenuKey(event)) showDialog();
+        if (KeyUtil.isMenuKey(event)) {
+            onHomeMenuKey();
+            return true;
+        }
         if (KeyUtil.isActionDown(event) & KeyUtil.isDownKey(event) && getCurrentFocus() == mBinding.title) return mBinding.recycler.getChildAt(0).requestFocus();
         return super.dispatchKeyEvent(event);
     }
@@ -518,6 +633,10 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
     @Override
     protected void onResume() {
         super.onResume();
+        if (CustomSetting.getHomeUi() != mHomeUi) {
+            recreate();
+            return;
+        }
         mClock.start();
     }
 

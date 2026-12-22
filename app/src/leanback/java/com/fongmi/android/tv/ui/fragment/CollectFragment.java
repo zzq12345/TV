@@ -20,6 +20,7 @@ import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.databinding.FragmentTypeBinding;
 import com.fongmi.android.tv.model.SiteViewModel;
+import com.fongmi.android.tv.setting.CustomSetting;
 import com.fongmi.android.tv.ui.activity.VideoActivity;
 import com.fongmi.android.tv.ui.activity.VodActivity;
 import com.fongmi.android.tv.ui.activity.WebActivity;
@@ -106,11 +107,21 @@ public class CollectFragment extends BaseFragment implements CustomScroller.Call
     }
 
     public void addVideo(List<Vod> items) {
+        if (CustomSetting.getSearchUi() == CustomSetting.SEARCH_UI_HORIZONTAL) {
+            addVideoHorizontal(items);
+            return;
+        }
         if (checkLastSize(items) || getActivity() == null || getActivity().isFinishing()) return;
         List<ListRow> rows = new ArrayList<>();
         VodPresenter presenter = new VodPresenter(this);
         for (List<Vod> part : Lists.partition(items, Product.getColumn())) rows.add(createVideoRow(part, presenter));
         mAdapter.addAll(mAdapter.size(), rows);
+    }
+
+    private void addVideoHorizontal(List<Vod> items) {
+        if (items.isEmpty() || getActivity() == null || getActivity().isFinishing()) return;
+        if (mLast == null) mAdapter.add(createVideoRow(new ArrayList<>(), new VodPresenter(this)));
+        mLast.addAll(mLast.size(), items);
     }
 
     private ListRow createVideoRow(List<Vod> items, VodPresenter presenter) {

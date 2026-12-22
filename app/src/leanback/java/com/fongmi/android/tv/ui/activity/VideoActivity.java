@@ -3,14 +3,19 @@ package com.fongmi.android.tv.ui.activity;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.Intent;
+import android.graphics.Color;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.TrafficStats;
 import android.net.Uri;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.text.style.ClickableSpan;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
 
@@ -100,7 +105,10 @@ import com.github.catvod.utils.UriUtil;
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -129,6 +137,11 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     private boolean fullscreen;
     private boolean webFullscreen;
     private boolean externalPlaybackCompleted;
+    private TextView mDisplayOverlay;
+    private Runnable mDisplayRunnable;
+    private long mDisplayLastRxBytes;
+    private long mDisplayLastRxTime;
+    private boolean mDisplayActive;
     private boolean useParse;
 
     public static void push(FragmentActivity activity, String text) {
@@ -324,6 +337,8 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         mR2 = this::updateFocus;
         mR3 = this::setTraffic;
         mR4 = this::showEmpty;
+        mDisplayRunnable = this::updateDisplayOverlay;
+        createDisplayOverlay();
         setRecyclerView();
         setVideoView();
         setViewModel();
@@ -964,6 +979,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         mInput.setFullscreen(true);
         setFullscreen(true);
         mFocus2 = null;
+        updateDisplayOverlay();
     }
 
     private void exitFullscreen() {
@@ -974,6 +990,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         setFullscreen(false);
         mFocus2 = null;
         hideInfo();
+        updateDisplayOverlay();
     }
 
     private void onContent() {
@@ -1217,11 +1234,131 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         mBinding.control.getRoot().setVisibility(View.VISIBLE);
         view.requestFocus();
         setR1Callback();
+        updateDisplayOverlay();
     }
 
     private void hideControl() {
         mBinding.control.getRoot().setVisibility(View.GONE);
         App.removeCallbacks(mR1);
+        updateDisplayOverlay();
+    }
+
+    // ---- display overlay ("屏顯", CustomSetting display bitmask) ----
+
+    private void createDisplayOverlay() {
+        // Programmatic overlay inside the video frame: no layout change,
+        // not focusable/clickable so remote focus is untouched.
+        mDisplayOverlay = new TextView(this);
+        mDisplayOverlay.setTextColor(Color.WHITE);
+        mDisplayOverlay.setShadowLayer(4f, 0f, 2f, Color.BLACK);
+        mDisplayOverlay.setFocusable(false);
+        mDisplayOverlay.setClickable(false);
+        mDisplayOverlay.setVisibility(View.GONE);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(0x66000000);
+        background.setCornerRadius(ResUtil.dp2px(8));
+        mDisplayOverlay.setBackground(background);
+        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        params.gravity = Gravity.BOTTOM | Gravity.START;
+        params.setMargins(ResUtil.dp2px(16), 0, ResUtil.dp2px(16), ResUtil.dp2px(16));
+        mBinding.video.addView(mDisplayOverlay, params);
+    }
+
+    private void updateDisplayOverlay() {
+        if (mDisplayOverlay == null || isFinishing() || isDestroyed()) return;
+        int mask = CustomSetting.getDisplayMask();
+        // Shown over the playing video (small-window preview and
+        // fullscreen alike) whenever the control bar is hidden: that is
+        // the point of the overlay, and hiding it with the control bar
+        // avoids duplicating the title/clock/progress shown there.
+        boolean show = isGone(mBinding.control.getRoot()) && (mask & ~CustomSetting.DISPLAY_MINI) != 0;
+        if (!show) {
+            mDisplayOverlay.setVisibility(View.GONE);
+        } else {
+            boolean mini = (mask & CustomSetting.DISPLAY_MINI) != 0;
+            mDisplayOverlay.setTextSize(mini ? 12 : 16);
+            int padding = ResUtil.dp2px(mini ? 6 : 10);
+            mDisplayOverlay.setPadding(padding, padding / 2, padding, padding / 2);
+            mDisplayOverlay.setSingleLine(mini);
+            mDisplayOverlay.setEllipsize(mini ? TextUtils.TruncateAt.END : null);
+            mDisplayOverlay.setText(buildDisplayText(mask, mini));
+            mDisplayOverlay.setVisibility(View.VISIBLE);
+        }
+        if (mDisplayActive) App.post(mDisplayRunnable, 1000);
+    }
+
+    private String buildDisplayText(int mask, boolean mini) {
+        List<String> parts = new ArrayList<>();
+        if ((mask & CustomSetting.DISPLAY_TIME) != 0) parts.add(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date()));
+        if ((mask & CustomSetting.DISPLAY_SPEED) != 0) {
+            String speed = displaySpeed();
+            if (!speed.isEmpty()) parts.add(speed);
+        }
+        if ((mask & CustomSetting.DISPLAY_PROGRESS) != 0) {
+            long position = Math.max(0, getActivePlaybackPosition());
+            long duration = getActivePlaybackDuration();
+            if (duration > 0) parts.add(Util.timeMs(position) + " / " + Util.timeMs(duration) + " (" + position * 100 / duration + "%)");
+            else parts.add(Util.timeMs(position));
+        }
+        String title = "";
+        if ((mask & CustomSetting.DISPLAY_TITLE) != 0) {
+            title = Objects.toString(mBinding.widget.title.getText(), "");
+            if (title.isEmpty()) title = getName();
+            String subtitle = Objects.toString(mBinding.widget.subtitle.getText(), "");
+            if (!subtitle.isEmpty() && !title.contains(subtitle)) title = title.isEmpty() ? subtitle : title + " " + subtitle;
+        }
+        String info = String.join(" · ", parts);
+        if (title.isEmpty()) return info;
+        if (info.isEmpty()) return title;
+        // Mini compacts everything onto one line; otherwise the title
+        // gets its own line above the time/speed/progress row.
+        return mini ? title + " · " + info : title + "\n" + info;
+    }
+
+    private String displaySpeed() {
+        // Own TrafficStats sampling: Traffic.setSpeed keeps shared static
+        // state for the buffering indicator, and sampling it from here too
+        // would make both readings alternate near zero.
+        long rxBytes = TrafficStats.getUidRxBytes(getApplicationInfo().uid);
+        if (rxBytes == TrafficStats.UNSUPPORTED) return "";
+        long now = System.currentTimeMillis();
+        long speed = 0;
+        if (mDisplayLastRxTime > 0 && rxBytes >= mDisplayLastRxBytes) {
+            speed = (rxBytes - mDisplayLastRxBytes) * 1000 / Math.max(now - mDisplayLastRxTime, 1);
+        }
+        mDisplayLastRxBytes = rxBytes;
+        mDisplayLastRxTime = now;
+        if (speed < 1024 * 1024) return speed / 1024 + " KB/s";
+        return String.format(Locale.getDefault(), "%.1f MB/s", speed / 1024f / 1024f);
+    }
+
+    private void openEpisodesFromFullscreen() {
+        // Leanback has no fullscreen episode panel; the episode list is
+        // the detail-page grid below the small window, so leave
+        // fullscreen and focus it. With no episodes, fall back to the
+        // control bar instead of doing nothing.
+        if (!isVisible(mBinding.episode) || mEpisodeAdapter.getItemCount() == 0) {
+            onToggle();
+            return;
+        }
+        hideControl();
+        exitFullscreen();
+        mBinding.episode.setSelectedPosition(mEpisodeAdapter.getPosition());
+        mBinding.episode.requestFocus();
+    }
+
+    private void moveSmallWindowFocus() {
+        // Leanback "small window" is the detail-page preview frame
+        // (400x225dp); there is no PiP/floating window here. Move focus
+        // onto it, or on to the next focusable below it if it already
+        // has focus.
+        if (getCurrentFocus() != mBinding.video) {
+            mBinding.video.requestFocus();
+            return;
+        }
+        View next = mBinding.video.focusSearch(View.FOCUS_DOWN);
+        if (next != null && next != mBinding.video) next.requestFocus();
+        else if (isVisible(mBinding.episode)) mBinding.episode.requestFocus();
     }
 
     private void hideCenter() {
@@ -1638,7 +1775,11 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
             hideControl();
             return true;
         }
-        if (isFullscreen() && KeyUtil.isMenuKey(event)) onToggle();
+        if (isFullscreen() && KeyUtil.isMenuKey(event)) {
+            // fullscreen_menu_key: 0 = toggle control bar, 1 = episodes.
+            if (CustomSetting.getFullscreenMenuKey() == 1) openEpisodesFromFullscreen();
+            else onToggle();
+        }
         if (isVisible(mBinding.control.getRoot())) setR1Callback();
         if (isVisible(mBinding.control.getRoot())) mFocus2 = getCurrentFocus();
         if (isFullscreen() && isGone(mBinding.control.getRoot()) && service() != null && mInput.onKeyEvent(event)) return true;
@@ -1719,11 +1860,31 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     protected void onStart() {
         super.onStart();
         mClock.stop().start();
+        mDisplayActive = true;
+        updateDisplayOverlay();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        mDisplayActive = true;
+        updateDisplayOverlay();
+    }
+
+    @Override
+    protected void onPause() {
+        mDisplayActive = false;
+        App.removeCallbacks(mDisplayRunnable);
+        if (mDisplayOverlay != null) mDisplayOverlay.setVisibility(View.GONE);
+        super.onPause();
     }
 
     @Override
     protected void onStop() {
         mInput.cancelSeek();
+        mDisplayActive = false;
+        App.removeCallbacks(mDisplayRunnable);
+        if (mDisplayOverlay != null) mDisplayOverlay.setVisibility(View.GONE);
         super.onStop();
         saveHistory(false);
         if (PlayerSetting.isBackgroundOff()) mClock.stop();
@@ -1742,6 +1903,11 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
             hideCenter();
         } else if (isFullscreen()) {
             exitFullscreen();
+        } else if (CustomSetting.getSmallWindowBackKey() == 1) {
+            // small_window_back_key: 1 = move focus instead of leaving
+            // the detail page (small-window preview). 0 keeps the
+            // existing back behaviour below.
+            moveSmallWindowFocus();
         } else {
             mViewModel.stopSearch();
             if (isTaskRoot()) startActivity(new Intent(this, HomeActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
@@ -1756,7 +1922,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         saveHistory(true);
         if (isBindingOwner()) DanmakuApi.cancelAutomaticSearch();
         RefreshEvent.keep();
-        App.removeCallbacks(mR1, mR2, mR3, mR4);
+        App.removeCallbacks(mR1, mR2, mR3, mR4, mDisplayRunnable);
         super.onDestroy();
     }
 }
