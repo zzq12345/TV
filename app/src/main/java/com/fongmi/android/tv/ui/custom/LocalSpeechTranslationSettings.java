@@ -144,7 +144,8 @@ public final class LocalSpeechTranslationSettings {
                 || (AudioTranslationSetting.BACKEND_MTRAN.equals(draftBackend) && text(binding.localSpeechMtranUrl).isEmpty());
         int message = backendMissing ? R.string.local_speech_saved_backend_missing
                 : packMissing ? R.string.local_speech_saved_pack_missing : R.string.local_speech_saved;
-        Toast.makeText(context, message, backendMissing || packMissing ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
+        int duration = backendMissing || packMissing ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT;
+        App.post(() -> Toast.makeText(context, message, duration).show());
     }
 
     private void chooseSourcePack() {

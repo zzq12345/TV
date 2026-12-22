@@ -70,7 +70,11 @@ public class Notify {
     }
 
     public static void show(String text) {
-        if (!TextUtils.isEmpty(text)) get().makeText(text);
+        if (TextUtils.isEmpty(text)) return;
+        // Toast requires a Looper thread; callers include background
+        // translation/recognition workers, so always hop to main.
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) get().makeText(text);
+        else App.post(() -> get().makeText(text));
     }
 
     public static void progress(Context context) {
