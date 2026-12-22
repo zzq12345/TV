@@ -21,10 +21,22 @@ import java.util.Locale;
  */
 public final class CmgConfiguration {
 
+    /** Implemented by media item tags that carry a CMG configuration. */
+    public interface Provider {
+
+        @Nullable
+        CmgConfiguration getCmgConfiguration();
+    }
+
     public final Uri uri;
 
     private CmgConfiguration(Uri uri) {
         this.uri = uri;
+    }
+
+    /** @param pageUrl CMG page URL (optionally with a pid query). */
+    public CmgConfiguration(String pageUrl) {
+        this.uri = Uri.parse(pageUrl);
     }
 
     @Nullable
