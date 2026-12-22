@@ -107,6 +107,7 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
         mBinding.backup.setOnClickListener(this::onBackup);
         mBinding.player.setOnClickListener(this::onPlayer);
         mBinding.custom.setOnClickListener(view -> SettingCustomActivity.start(this));
+        mBinding.speechTranslation.setOnClickListener(view -> TranslationServicesActivity.start(this));
         mBinding.module.setOnClickListener(view -> ModuleActivity.start(this));
         mBinding.restore.setOnClickListener(this::onRestore);
         mBinding.version.setOnClickListener(this::onVersion);
