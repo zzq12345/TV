@@ -475,7 +475,10 @@ public final class DanmakuPlayerViewController implements AutoCloseable {
             Danmaku item = active.item;
             float progress = (float) (now - active.startWallMs) / active.durationMs;
             if (progress < 0 || progress > 1) return;
-            float textSize = baseSize * (item.size > 0 ? item.size / 25f : 1f);
+            // Degraded: Danmaku's constructor accepts a per-item size
+            // but the AAR exposes no size field/getter, so every item
+            // renders at the config base size (per-item size ignored).
+            float textSize = baseSize;
             paint.setTextSize(textSize);
             paint.setTypeface(typeface());
             paint.setFakeBoldText(config.textBold);
@@ -528,9 +531,10 @@ public final class DanmakuPlayerViewController implements AutoCloseable {
             paint.setColor(color);
             paint.setAlpha(alpha);
             if (config.colorMode == DanmakuConfig.COLOR_MODE_GRADIENT) {
-                int[] colors = item.colors != null && item.colors.length >= 2
-                        ? item.colors
-                        : new int[]{color, Color.WHITE};
+                // Degraded: Danmaku's constructor accepts gradient
+                // colours but the AAR exposes no colors field/getter,
+                // so gradient mode always fades item colour -> white.
+                int[] colors = new int[]{color, Color.WHITE};
                 float width = Math.max(1f, paint.measureText(item.text));
                 paint.setShader(new LinearGradient(x, y, x + width, y, colors, null,
                         Shader.TileMode.CLAMP));

@@ -44,7 +44,9 @@ public final class TrackSelectionUtil {
 
     public static boolean setTrackTypeDisabled(Player player, int trackType, boolean disabled) {
         TrackSelectionParameters parameters = player.getTrackSelectionParameters();
-        if (parameters.getTrackTypeDisabled(trackType) == disabled) return true;
+        // Public API: disabledTrackTypes is an ImmutableSet field;
+        // there is no getTrackTypeDisabled(int) accessor.
+        if (parameters.disabledTrackTypes.contains(trackType) == disabled) return true;
         player.setTrackSelectionParameters(parameters.buildUpon()
                 .setTrackTypeDisabled(trackType, disabled).build());
         return true;
@@ -77,7 +79,7 @@ public final class TrackSelectionUtil {
 
     private static int currentPosition(Player player, int trackType, List<Candidate> candidates,
                                        boolean includeDisabled) {
-        if (player.getTrackSelectionParameters().getTrackTypeDisabled(trackType)) {
+        if (player.getTrackSelectionParameters().disabledTrackTypes.contains(trackType)) {
             return includeDisabled ? candidates.size() : -1;
         }
         for (int i = 0; i < candidates.size(); i++) {

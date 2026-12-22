@@ -16,11 +16,13 @@ import android.util.Log;
 import android.util.SparseBooleanArray;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.SurfaceView;
 import android.view.TextureView;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 
 import androidx.activity.result.ActivityResult;
@@ -88,12 +90,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.WeakHashMap;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 public abstract class PlaybackActivity extends BaseActivity implements MediaController.Listener, Player.Listener, ServiceConnection {
 
+    // Video surfaces created app-side in bindPlayerOutput, keyed by
+    // PlayerView. UI thread only.
+    private static final Map<PlayerView, View> VIDEO_SURFACES = new WeakHashMap<>();
     private static final String STATE_SUBTITLE_EXPORT = "subtitleExport";
     private static final String STATE_SUBTITLE_EXPORT_ID = "subtitleExportId";
 
@@ -487,8 +493,11 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     }
 
     public void toggleDebugView() {
-        getPlayerView().toggleDebugView();
-        PlayerSetting.putDebug(getPlayerView().isDebugViewVisible());
+        // Degraded: the public PlayerView has no debug overlay
+        // (toggleDebugView/isDebugViewVisible were private-fork
+        // methods), so the debug view is unavailable and the
+        // preference is forced off instead of toggling anything.
+        PlayerSetting.putDebug(false);
     }
 
     public void onChoose() {
@@ -1001,6 +1010,7 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         liveDanmaku.setDataSource(null);
         PlayerView playerView = getPlayerView();
         if (mService != null) player().unbindPlayerView(playerView);
+        clearVideoSurface(playerView);
         playerView.setPlayer(null);
     }
 
@@ -1023,19 +1033,56 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         // pointer input; the public PlayerView has no such method, so nothing
         // is bound here (see dispatchDiscMenuTouch).
         syncDanmakuSource();
-        restoreDebugView();
+        // Degraded: no debug overlay to restore (see toggleDebugView).
     }
 
     private static void bindPlayerOutput(PlayerView playerView, Player player, int render) {
+        // Degraded: the public PlayerView has no setRender; the
+        // private fork created the SurfaceView/TextureView for the
+        // render preference inside the view (the playback layouts use
+        // surface_type="none", so the public view has no video
+        // surface of its own). Approximate it app-side: create the
+        // surface view, insert it at the bottom of the PlayerView
+        // content frame so aspect-ratio/resize handling still
+        // applies, and bind it through the public Player interface.
+        // PlayerView.getVideoSurfaceView() still returns null, so
+        // callers that probe it (ExoCommand video transform, disc
+        // menu touch) stay unavailable as already degraded.
+        if (playerView.getVideoSurfaceView() != null) {
+            playerView.setPlayer(player);
+            return;
+        }
         Player previous = playerView.getPlayer();
-        boolean renderChanged = (playerView.getVideoSurfaceView() instanceof TextureView) != (render == OutputSetting.RENDER_TEXTURE);
-        if (previous != null && previous != player && renderChanged) playerView.setPlayer(null);
-        playerView.setRender(render);
+        boolean texture = render == OutputSetting.RENDER_TEXTURE;
+        View surface = VIDEO_SURFACES.get(playerView);
+        boolean created = false;
+        if (surface != null && (surface instanceof TextureView) != texture) {
+            clearVideoSurface(playerView);
+            if (surface.getParent() instanceof ViewGroup parent) parent.removeView(surface);
+            surface = null;
+        }
+        if (surface == null) {
+            surface = texture ? new TextureView(playerView.getContext()) : new SurfaceView(playerView.getContext());
+            View contentFrame = playerView.findViewById(androidx.media3.ui.R.id.exo_content_frame);
+            ViewGroup parent = contentFrame instanceof ViewGroup group ? group : playerView;
+            parent.addView(surface, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            VIDEO_SURFACES.put(playerView, surface);
+            created = true;
+        } else if (previous != null && previous != player) {
+            clearVideoSurface(playerView);
+        }
         playerView.setPlayer(player);
+        if (player == null || (previous == player && !created)) return;
+        if (surface instanceof TextureView textureView) player.setVideoTextureView(textureView);
+        else if (surface instanceof SurfaceView surfaceView) player.setVideoSurfaceView(surfaceView);
     }
 
-    private void restoreDebugView() {
-        if (PlayerSetting.isDebug() && !getPlayerView().isDebugViewVisible()) getPlayerView().toggleDebugView();
+    private static void clearVideoSurface(PlayerView playerView) {
+        Player player = playerView.getPlayer();
+        View surface = VIDEO_SURFACES.get(playerView);
+        if (player == null || surface == null) return;
+        if (surface instanceof TextureView textureView) player.clearVideoTextureView(textureView);
+        else if (surface instanceof SurfaceView surfaceView) player.clearVideoSurfaceView(surfaceView);
     }
 
     private void configurePlayerView() {

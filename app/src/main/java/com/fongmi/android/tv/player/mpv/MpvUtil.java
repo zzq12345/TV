@@ -8,7 +8,6 @@ import androidx.media3.mpvplayer.MpvAndroidOptions;
 import androidx.media3.mpvplayer.MpvPlayer;
 import androidx.media3.mpvplayer.MpvPlayerConfig;
 import androidx.media3.mpvplayer.MpvSubtitleOptions;
-import androidx.media3.ui.CaptionStyleCompat;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
@@ -166,8 +165,8 @@ public final class MpvUtil {
         // secondary-subtitle position/offset/ASS-override setters
         // (dual-subtitle layout does not apply) and no
         // setFontFamily/setFontFile (the selected external font does
-        // not apply to mpv subtitles). Position, scale and caption
-        // style below are supported.
+        // not apply to mpv subtitles). Position, scale and the
+        // custom/system caption styles below are supported.
         MpvSubtitleOptions.Builder builder = new MpvSubtitleOptions.Builder();
         builder.setPosition(100.0);
         builder.setScale(SubtitleSetting.getAppliedScale());
@@ -186,12 +185,11 @@ public final class MpvUtil {
                     SubtitleSetting.getShadow());
         } else if (SubtitleSetting.isSystemStyle()) {
             builder.setSystemCaptionStyle();
-        } else {
-            CaptionStyleCompat style = SubtitleSetting.getStyle();
-            // Degraded: public CaptionStyleCompat has no edgeWidth /
-            // shadowOffset fields; the app-layer subtitle settings
-            // supply the closest values instead.
-            builder.setDefaultStyle(style.foregroundColor, style.backgroundColor, style.edgeType, style.edgeColor, SubtitleSetting.getEdgeWidth(), SubtitleSetting.getShadow());
         }
+        // Degraded: the NewTV2 MpvSubtitleOptions.Builder has no
+        // setDefaultStyle, so in the default (original) style mode no
+        // style is set here and mpv falls back to its own default
+        // subtitle style; the app default colours/edge do not apply
+        // on mpv. Custom and system styles above are unaffected.
     }
 }

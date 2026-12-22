@@ -182,7 +182,7 @@ public final class CapturingAudioProcessor implements AudioProcessor, PlaybackPc
 
     /** No-arg flush kept for older sink call sites; see class doc. */
     public void flush() {
-        flush(new StreamMetadata(0, 0));
+        flush(new StreamMetadata(0) /* public StreamMetadata ctor is (long); no second field */);
     }
 
     @Override

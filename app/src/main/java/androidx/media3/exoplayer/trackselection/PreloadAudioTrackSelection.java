@@ -39,6 +39,13 @@ import java.util.List;
  * preference from hijacking the main player's current episode, whose
  * selector comes from the same factory.
  *
+ * <p>Selection hook: {@link PreloadDecodeTrackSelector} overrides
+ * {@link DecodeTrackSelector}'s {@code MappingTrackSelector}
+ * {@code selectTracks(MappedTrackInfo, ...)} (the public extension
+ * point; {@code DefaultTrackSelector}'s version is final), so the
+ * timeline media-id guard and post-override replacement below keep
+ * working exactly as written.
+ *
  * <p>Degradation: only the first track index of the override is used
  * (audio overrides are single-track in practice), and the Tracks
  * snapshot reports every track as supported/selected, which is enough
@@ -175,7 +182,20 @@ public final class PreloadAudioTrackSelection {
             TrackSelectionOverride override = resolvePreference(
                     mappedTrackInfo, timeline, audioRendererIndex);
             if (override != null && audioRendererIndex[0] != -1) {
-                selections[audioRendererIndex[0]] = new FixedTrackSelection(
+                // Prefer the renderer DecodeTrackSelector actually
+                // selected audio on (the extension/ffmpeg renderer in
+                // FFMPEG mode) over the first audio renderer, so the
+                // preload preference does not undo the decoder-mode
+                // renderer move.
+                int target = audioRendererIndex[0];
+                for (int i = 0; i < selections.length; i++) {
+                    if (selections[i] != null
+                            && mappedTrackInfo.getRendererType(i) == C.TRACK_TYPE_AUDIO) {
+                        target = i;
+                        break;
+                    }
+                }
+                selections[target] = new FixedTrackSelection(
                         override.mediaTrackGroup, override.trackIndices.get(0));
             }
             return Pair.create(result.first, selections);

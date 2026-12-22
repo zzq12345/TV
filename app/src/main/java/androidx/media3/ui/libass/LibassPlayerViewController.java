@@ -49,7 +49,9 @@ import androidx.media3.ui.SubtitleView;
  * parameter type is assumed media3 {@link Consumer} (the method
  * reference also fits {@code java.util.function.Consumer});
  * {@code PlayerView.getSubtitleView()} and
- * {@code SubtitleView.setCues(CueGroup)} are public media3 APIs.
+ * {@code SubtitleView.setCues(List<Cue>)} is the public media3 API
+ * (CueGroup is unwrapped to cueGroup.cues; presentation time is
+ * dropped, which only affects cue timing metadata, not display).
  */
 public final class LibassPlayerViewController implements AutoCloseable {
 
@@ -152,7 +154,7 @@ public final class LibassPlayerViewController implements AutoCloseable {
         if (secondarySubtitleView != null) {
             ViewGroup parent = (ViewGroup) secondarySubtitleView.getParent();
             if (parent != null) parent.removeView(secondarySubtitleView);
-            secondarySubtitleView.setCues(CueGroup.EMPTY_TIME_ZERO);
+            secondarySubtitleView.setCues(java.util.List.of());
             secondarySubtitleView = null;
         }
     }
@@ -160,7 +162,7 @@ public final class LibassPlayerViewController implements AutoCloseable {
     private void onSecondaryCues(CueGroup cueGroup) {
         SubtitleView secondary = secondarySubtitleView;
         if (secondary == null) return;
-        secondary.setCues(cueGroup == null ? CueGroup.EMPTY_TIME_ZERO : cueGroup);
+        secondary.setCues(cueGroup == null ? java.util.List.of() : cueGroup.cues);
     }
 
     private void applyAll() {
@@ -206,9 +208,13 @@ public final class LibassPlayerViewController implements AutoCloseable {
     private static CaptionStyleCompat withTypeface(CaptionStyleCompat style,
                                                    @Nullable Typeface typeface) {
         if (typeface == null || style.typeface == typeface) return style;
+        // Public CaptionStyleCompat has only the 6-arg constructor and
+        // no edgeWidth/shadowOffset fields: when the typeface is swapped
+        // here, any private-variant edge width / shadow offset is lost
+        // and the platform defaults apply (degraded, style colours and
+        // edge type are preserved).
         return new CaptionStyleCompat(style.foregroundColor, style.backgroundColor,
-                style.windowColor, style.edgeType, style.edgeColor, typeface,
-                style.edgeWidth, style.shadowOffset);
+                style.windowColor, style.edgeType, style.edgeColor, typeface);
     }
 
     private void applySecondaryConfigurator() {

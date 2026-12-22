@@ -61,7 +61,6 @@ final class VideoSettingPanel implements Player.Listener {
     private final PlayerManager player;
     @Nullable private final Player eventSource;
     private final MotionSettingPanel motionPanel;
-    private final Runnable mpvMotionListener = this::updateMpvControls;
     private int currentTab;
     private boolean previewOriginal;
     private boolean effectsSupported;
@@ -90,7 +89,6 @@ final class VideoSettingPanel implements Player.Listener {
     void release() {
         released = true;
         if (eventSource != null) eventSource.removeListener(this);
-        if (eventSource instanceof MpvPlayer mpv) mpv.removeMotionInterpolationListener(mpvMotionListener);
         motionPanel.release();
         binding.tabGroup.clearOnButtonCheckedListeners();
         binding.tunnel.setOnCheckedChangeListener(null);
@@ -143,8 +141,12 @@ final class VideoSettingPanel implements Player.Listener {
 
     @DolbyVisionOutputPolicy.Mode
     private int getDisplayedDolbyVisionPolicy() {
-        Integer pending = eventSource instanceof MpvPlayer mpv ? mpv.getPendingDolbyVisionOutputPolicy() : null;
-        return pending == null ? OutputSetting.getDolbyVisionOutputPolicy() : pending;
+        // Degraded: the NewTV2 MpvPlayer has no
+        // getPendingDolbyVisionOutputPolicy, so a policy change that
+        // only takes effect on the next engine rebuild cannot be
+        // shown as pending; the saved preference is displayed (it is
+        // written when the change is applied).
+        return OutputSetting.getDolbyVisionOutputPolicy();
     }
 
     private void onTunnelChanged(CompoundButton button, boolean enabled) {
@@ -173,7 +175,9 @@ final class VideoSettingPanel implements Player.Listener {
         if (!(eventSource instanceof MpvPlayer mpv)) return;
         binding.mpvOutput.mpvGpuNext.setOnClickListener(this::onMpvGpuNextClicked);
         binding.mpvOutput.mpvVulkan.setOnClickListener(this::onMpvVulkanClicked);
-        mpv.addMotionInterpolationListener(mpvMotionListener);
+        // Degraded: no mpv motion-interpolation listener on the
+        // NewTV2 MpvPlayer; mpv controls refresh on player events
+        // (onEvents) and explicit callbacks instead.
     }
 
     private void updateMpvControls() {
@@ -221,7 +225,10 @@ final class VideoSettingPanel implements Player.Listener {
     }
 
     private boolean isMpvMotionPending() {
-        return eventSource instanceof MpvPlayer mpv && mpv.isMotionInterpolationUpdatePending();
+        // Degraded: mpv motion interpolation is unsupported on the
+        // NewTV2 MpvPlayer (see MotionSettingPanel), so an update is
+        // never pending.
+        return false;
     }
 
     private boolean isMpvOutputPreparing() {

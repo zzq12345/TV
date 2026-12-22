@@ -18,7 +18,6 @@ import com.fongmi.android.tv.bean.Drm;
 import com.fongmi.android.tv.bean.EpgData;
 import com.fongmi.android.tv.bean.Sub;
 import com.fongmi.android.tv.player.track.LangUtil;
-import com.fongmi.android.tv.setting.Setting;
 import com.fongmi.android.tv.utils.ImgUtil;
 import com.fongmi.android.tv.utils.SubtitleFile;
 
@@ -67,7 +66,13 @@ public final class MediaItemFactory {
                 .setDrmConfiguration(buildDrmConfig(spec.getDrm()))
                 .setRequestMetadata(buildRequestMetadata(spec))
                 .setMediaMetadata(spec.getMetadata())
-                .setAdblock(Setting.isAdblock())
+                // Degraded: public MediaItem.Builder has no setAdblock;
+                // the private fork filtered ad segments inside its HLS
+                // parser. There is no app-layer DataSource/network
+                // equivalent, so the adblock preference (including the
+                // custom-settings AI ad-removal toggle that syncs to it)
+                // is kept but no longer filters playback on either
+                // engine.
                 .setMimeType(spec.getFormat())
                 .setImageDurationMs(15000)
                 .setMediaId(spec.getKey()).build();

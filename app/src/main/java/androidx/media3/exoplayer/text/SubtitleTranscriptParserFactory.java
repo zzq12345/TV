@@ -22,7 +22,8 @@ import androidx.media3.extractor.text.SubtitleParser;
  *
  * <p>Public API assumptions to verify in Actions:
  * {@code SubtitleParser.Factory#create(Format)/supportsFormat(Format)},
- * {@code SubtitleParser#parse(byte[], int, int, OutputOptions, Consumer)}
+ * {@code SubtitleParser#parse(byte[], int, int, OutputOptions, Consumer)},
+ * {@code getCueReplacementBehavior} on both factory and parser
  * with {@code OutputOptions.outputAllCues} and
  * {@code CuesWithTiming{cues, startTimeUs, durationUs}}, and a no-arg
  * {@code DefaultSubtitleParserFactory} constructor.
@@ -62,11 +63,25 @@ public final class SubtitleTranscriptParserFactory implements SubtitleParser.Fac
             public void reset() {
                 parser.reset();
             }
+
+            @Override
+            public @Format.CueReplacementBehavior int getCueReplacementBehavior() {
+                // Public SubtitleParser requires this; delegate so the
+                // wrapping parser reports the real parser's behaviour.
+                return parser.getCueReplacementBehavior();
+            }
         };
     }
 
     @Override
     public boolean supportsFormat(Format format) {
         return delegate.supportsFormat(format);
+    }
+
+    @Override
+    public @Format.CueReplacementBehavior int getCueReplacementBehavior(Format format) {
+        // Public SubtitleParser.Factory requires this; delegate so
+        // unsupported formats throw exactly as the delegate would.
+        return delegate.getCueReplacementBehavior(format);
     }
 }

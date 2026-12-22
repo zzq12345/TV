@@ -60,8 +60,16 @@ public class SubtitleSetting {
     private static final float DEFAULT_TEXT_OPACITY = 1.0f;
     private static final float DEFAULT_EDGE_OPACITY = 1.0f;
     private static final float DEFAULT_BACKGROUND_OPACITY = 1.0f;
-    private static final float DEFAULT_EDGE_WIDTH = CaptionStyleCompat.DEFAULT_EDGE_WIDTH;
-    private static final float DEFAULT_SHADOW = CaptionStyleCompat.DEFAULT_SHADOW_OFFSET;
+    // Degraded: public CaptionStyleCompat has no DEFAULT_EDGE_WIDTH /
+    // DEFAULT_SHADOW_OFFSET constants (its DEFAULT style carries no
+    // edge width or shadow at all). These literals are estimates in
+    // the app slider units (edge 0-6, shadow 0-8, step 0.5; the
+    // system-style edge width is 1.65), not recovered private values.
+    // They only seed the preference defaults and the mpv custom
+    // style; Exo subtitles ignore edge width/shadow entirely (see
+    // createCaptionStyle).
+    private static final float DEFAULT_EDGE_WIDTH = 1.5f;
+    private static final float DEFAULT_SHADOW = 2.0f;
     private static final float SYSTEM_EDGE_WIDTH = 1.65f;
     private static final CaptionStyleCompat DEFAULT_STYLE = createCaptionStyle(DEFAULT_TEXT_COLOR, DEFAULT_BACKGROUND_COLOR, DEFAULT_EDGE_TYPE, DEFAULT_EDGE_COLOR, DEFAULT_EDGE_WIDTH, DEFAULT_SHADOW);
     private static final int DEFAULT_SECONDARY_MODE = SECONDARY_MODE_DEFAULT;

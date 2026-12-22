@@ -136,12 +136,12 @@ public final class ExoAudioEffectController {
 
         /** No-arg flush kept for older sink call sites. */
         public void flush() {
-            flush(new StreamMetadata(0, 0));
+            flush(new StreamMetadata(0) /* public StreamMetadata ctor is (long); no second field */);
         }
 
         @Override
         public void reset() {
-            flush(new StreamMetadata(0, 0));
+            flush(new StreamMetadata(0) /* public StreamMetadata ctor is (long); no second field */);
             inputFormat = null;
             outputFormat = null;
         }

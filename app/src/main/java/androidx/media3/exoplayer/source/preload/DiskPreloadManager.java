@@ -113,7 +113,9 @@ public final class DiskPreloadManager {
 
     @Nullable
     private Downloader createDownloader(MediaItem mediaItem, ExecutorService downloadExecutor) {
-        DataSource.Factory cacheDataSourceFactory = new CacheDataSource.Factory()
+        // Downloaders require CacheDataSource.Factory specifically;
+        // declaring the field as DataSource.Factory does not convert.
+        CacheDataSource.Factory cacheDataSourceFactory = new CacheDataSource.Factory()
                 .setCache(cache)
                 .setUpstreamDataSourceFactory(upstreamDataSourceFactory)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);

@@ -4,6 +4,7 @@ import android.content.Context;
 import android.util.Pair;
 
 import androidx.annotation.Nullable;
+import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.TrackGroup;
@@ -19,6 +20,7 @@ import androidx.media3.exoplayer.source.TrackGroupArray;
 
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -41,11 +43,20 @@ import java.util.Objects;
  *       selected.</li>
  * </ul>
  *
- * <p>This class extends {@link DefaultTrackSelector} so that
- * {@code Player.get/setTrackSelectionParameters} keep working, and
- * forwards parameter reads/writes to the delegate so the parameters
- * the session configures on the delegate (tunneling, preferred
- * languages, overrides) stay authoritative.
+ * <p>Public-API shape: {@code DefaultTrackSelector.selectTracks(
+ * MappedTrackInfo, ...)} is {@code final} in public media3, so this
+ * class extends {@link MappingTrackSelector} (whose abstract
+ * {@code selectTracks(MappedTrackInfo, ...)} is the public extension
+ * point) rather than {@code DefaultTrackSelector}. Overriding
+ * {@code selectAllTracks} instead would run before overrides/disabled
+ * flags are applied, so the secondary track could duplicate an
+ * overridden primary or survive a disabled text type. Parameter
+ * reads/writes are forwarded to the delegate so the parameters the
+ * session configures on it (tunneling, preferred languages,
+ * overrides) stay authoritative, and {@link #getParameters()} still
+ * returns a {@link DefaultTrackSelector.Parameters} instance for
+ * callers that cast. Lifecycle, audio attributes and the renderer
+ * capabilities listener are forwarded likewise.
  *
  * <p>Degradation vs the private variant: auto-selection is a simple
  * language-difference heuristic (no role/forced-flag ranking beyond
@@ -53,47 +64,61 @@ import java.util.Objects;
  * in {@code Player.getCurrentTracks()} selected flags beyond what the
  * renderer assignment itself reports.
  */
-public final class SecondaryTextTrackSelector extends DefaultTrackSelector {
+public final class SecondaryTextTrackSelector extends MappingTrackSelector {
 
     private final TrackSelector delegate;
     private final Factory factory;
 
     SecondaryTextTrackSelector(Context context, TrackSelector delegate, Factory factory) {
-        super(context);
+        super();
+        // Context is retained in the signature for the factory call
+        // site; the delegate was already created with it and this
+        // selector needs no context of its own.
         this.delegate = delegate;
         this.factory = factory;
-        if (delegate instanceof DefaultTrackSelector defaultDelegate) {
-            super.setParameters(defaultDelegate.getParameters());
+    }
+
+    @Override
+    public DefaultTrackSelector.Parameters getParameters() {
+        if (delegate instanceof DecodeTrackSelector decodeDelegate) {
+            return decodeDelegate.getParameters();
         }
+        if (delegate instanceof DefaultTrackSelector defaultDelegate) {
+            return defaultDelegate.getParameters();
+        }
+        // Unreachable through Factory (delegate is always a
+        // DecodeTrackSelector); kept so the return type stays
+        // DefaultTrackSelector.Parameters for casting callers.
+        return (DefaultTrackSelector.Parameters) super.getParameters();
     }
 
-    @Override
-    public Parameters getParameters() {
-        return delegate instanceof DefaultTrackSelector defaultDelegate
-                ? defaultDelegate.getParameters() : super.getParameters();
-    }
-
-    @Override
-    public Parameters.Builder buildUponParameters() {
-        return delegate instanceof DefaultTrackSelector defaultDelegate
-                ? defaultDelegate.buildUponParameters() : super.buildUponParameters();
+    public DefaultTrackSelector.Parameters.Builder buildUponParameters() {
+        if (delegate instanceof DecodeTrackSelector decodeDelegate) {
+            return decodeDelegate.buildUponParameters();
+        }
+        if (delegate instanceof DefaultTrackSelector defaultDelegate) {
+            return defaultDelegate.buildUponParameters();
+        }
+        return getParameters().buildUpon();
     }
 
     /**
      * The delegate performs the actual selection, so parameters are
      * forwarded to it; its invalidation reaches the player because
-     * {@link #init} registers the same listener on the delegate. This
-     * selector's own parameter state is synced back in
-     * {@link #onParametersActivated}.
+     * {@link #init} registers the same listener on the delegate.
      */
     @Override
     public void setParameters(TrackSelectionParameters parameters) {
         delegate.setParameters(parameters);
     }
 
-    @Override
-    public void setParameters(Parameters.Builder parametersBuilder) {
+    public void setParameters(DefaultTrackSelector.Parameters.Builder parametersBuilder) {
         setParameters(parametersBuilder.build());
+    }
+
+    @Override
+    public boolean isSetParametersSupported() {
+        return delegate.isSetParametersSupported();
     }
 
     @Override
@@ -120,17 +145,28 @@ public final class SecondaryTextTrackSelector extends DefaultTrackSelector {
         super.release();
     }
 
+    @Override
+    public void setAudioAttributes(AudioAttributes audioAttributes) {
+        delegate.setAudioAttributes(audioAttributes);
+    }
+
+    @Nullable
+    @Override
+    public RendererCapabilities.Listener getRendererCapabilitiesListener() {
+        return delegate.getRendererCapabilitiesListener();
+    }
+
     /** Forces track reselection (e.g. after secondary state changes). */
     public void invalidateTrackSelections() {
         invalidate(null);
     }
 
     /**
-     * Public MappingTrackSelector hook (the player-facing selectTracks
-     * is final). The delegate's own hook is invoked directly -- same
-     * package, so the protected method is accessible -- preserving
-     * decoder-mode (ffmpeg renderer move) and preload-audio behaviour;
-     * the secondary text selection is then filled in.
+     * Public MappingTrackSelector hook. The delegate's own hook is
+     * invoked directly -- same package, so the protected method is
+     * accessible -- preserving decoder-mode (ffmpeg renderer move)
+     * and preload-audio behaviour; the secondary text selection is
+     * then filled in on the finished (post-override) result.
      */
     @Override
     protected Pair<RendererConfiguration[], ExoTrackSelection[]> selectTracks(
@@ -139,12 +175,20 @@ public final class SecondaryTextTrackSelector extends DefaultTrackSelector {
             @RendererCapabilities.AdaptiveSupport int[] rendererMixedMimeTypeAdaptationSupport,
             MediaSource.MediaPeriodId mediaPeriodId,
             Timeline timeline) throws ExoPlaybackException {
+        if (!(delegate instanceof MappingTrackSelector mappingDelegate)) {
+            // Unreachable through Factory; a non-mapping delegate
+            // cannot be driven from mapped info, so select nothing
+            // rather than guessing (degraded, playback of other
+            // tracks is unaffected because this path never runs).
+            RendererConfiguration[] configurations =
+                    new RendererConfiguration[mappedTrackInfo.getRendererCount()];
+            Arrays.fill(configurations, RendererConfiguration.DEFAULT);
+            return Pair.create(configurations,
+                    new ExoTrackSelection[mappedTrackInfo.getRendererCount()]);
+        }
         Pair<RendererConfiguration[], ExoTrackSelection[]> result =
-                delegate instanceof DefaultTrackSelector defaultDelegate
-                        ? defaultDelegate.selectTracks(mappedTrackInfo, rendererFormatSupports,
-                                rendererMixedMimeTypeAdaptationSupport, mediaPeriodId, timeline)
-                        : super.selectTracks(mappedTrackInfo, rendererFormatSupports,
-                                rendererMixedMimeTypeAdaptationSupport, mediaPeriodId, timeline);
+                mappingDelegate.selectTracks(mappedTrackInfo, rendererFormatSupports,
+                        rendererMixedMimeTypeAdaptationSupport, mediaPeriodId, timeline);
         ExoTrackSelection[] selections = result.second.clone();
         applySecondaryTextSelection(selections, mappedTrackInfo);
         return Pair.create(result.first, selections);

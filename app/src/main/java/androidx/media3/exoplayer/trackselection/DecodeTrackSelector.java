@@ -4,19 +4,44 @@ import android.content.Context;
 import android.util.Pair;
 
 import androidx.annotation.Nullable;
+import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackGroup;
+import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.exoplayer.DecoderManager;
 import androidx.media3.exoplayer.DecoderMode;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.RendererCapabilities;
 import androidx.media3.exoplayer.RendererConfiguration;
 import androidx.media3.exoplayer.source.MediaSource;
+import androidx.media3.exoplayer.upstream.BandwidthMeter;
 
 /**
- * Compatibility shim: {@link DefaultTrackSelector} that additionally
- * honours the {@link DecoderManager} decoder modes.
+ * Compatibility shim: track selector that additionally honours the
+ * {@link DecoderManager} decoder modes.
+ *
+ * <p>Public-API shape: {@code DefaultTrackSelector.selectTracks(
+ * MappedTrackInfo, ...)} is {@code final} in public media3, so this
+ * class cannot extend {@code DefaultTrackSelector} and post-process
+ * its result. The public extension point for that is
+ * {@link MappingTrackSelector}'s abstract {@code selectTracks(
+ * MappedTrackInfo, ...)}: this selector extends it and delegates the
+ * actual selection to an internal {@link DefaultTrackSelector}, then
+ * applies the FFMPEG renderer move to the finished result (after
+ * overrides/disabled flags, so a user override cannot silently undo
+ * the move -- which is what overriding {@code selectAllTracks},
+ * called before overrides are applied, would allow). Parameter
+ * accessors used by the app ({@link #getParameters()},
+ * {@link #buildUponParameters()}, {@code setParameters} overloads)
+ * are forwarded to the delegate, so {@code getParameters()} still
+ * returns a {@link DefaultTrackSelector.Parameters} instance.
+ * Lifecycle ({@code init}/{@code release}/
+ * {@code onParametersActivated}), audio attributes and the renderer
+ * capabilities listener are likewise forwarded, with the same
+ * invalidation listener registered on both this selector and the
+ * delegate so parameter changes made directly on either invalidate
+ * the player's selections.
  *
  * <p>FFMPEG mode is applied for real: with
  * {@code EXTENSION_RENDERER_MODE_ON} the renderers factory puts the
@@ -37,14 +62,20 @@ import androidx.media3.exoplayer.source.MediaSource;
  * extension (true for the public DefaultRenderersFactory with
  * EXTENSION_RENDERER_MODE_ON, which ExoUtil sets). The public
  * RendererCapabilities API exposes no renderer identity, so order is
- * the only available signal.
+ * the only available signal. Also note the delegate never receives
+ * {@code onSelectionActivated} (final on MappingTrackSelector, called
+ * on this selector), so the delegate's own currentMappedTrackInfo
+ * stays null; selection itself receives mapped info per call and
+ * {@link #getCurrentMappedTrackInfo()} on this selector is correct.
  */
-public class DecodeTrackSelector extends DefaultTrackSelector {
+public class DecodeTrackSelector extends MappingTrackSelector {
 
+    private final DefaultTrackSelector delegate;
     @Nullable private volatile DecoderManager decoderManager;
 
     public DecodeTrackSelector(Context context) {
-        super(context);
+        super();
+        this.delegate = new DefaultTrackSelector(context);
     }
 
     public void setDecoderManager(@Nullable DecoderManager decoderManager) {
@@ -63,18 +94,72 @@ public class DecodeTrackSelector extends DefaultTrackSelector {
         invalidate(null);
     }
 
-    // setParameters(TrackSelectionParameters) and
-    // setParameters(Parameters.Builder) are inherited from the public
-    // DefaultTrackSelector, which also accepts plain
-    // TrackSelectionParameters (e.g. from
-    // Player.getTrackSelectionParameters().buildUpon()).
+    @Override
+    public DefaultTrackSelector.Parameters getParameters() {
+        return delegate.getParameters();
+    }
+
+    public DefaultTrackSelector.Parameters.Builder buildUponParameters() {
+        return delegate.buildUponParameters();
+    }
+
+    @Override
+    public void setParameters(TrackSelectionParameters parameters) {
+        // Forwarded: the delegate holds the authoritative parameters
+        // and invalidates through the shared listener (see init).
+        // Plain TrackSelectionParameters (e.g. from
+        // Player.getTrackSelectionParameters().buildUpon()) are
+        // accepted by the public DefaultTrackSelector.
+        delegate.setParameters(parameters);
+    }
+
+    public void setParameters(DefaultTrackSelector.Parameters.Builder parametersBuilder) {
+        delegate.setParameters(parametersBuilder.build());
+    }
+
+    @Override
+    public boolean isSetParametersSupported() {
+        return delegate.isSetParametersSupported();
+    }
+
+    @Override
+    public void init(InvalidationListener listener, BandwidthMeter bandwidthMeter) {
+        super.init(listener, bandwidthMeter);
+        // The delegate is never handed to a player directly, so
+        // initialise it here with the same listener: it needs the
+        // bandwidth meter for adaptive selection, and parameter
+        // changes made on the delegate must invalidate the player.
+        delegate.init(listener, bandwidthMeter);
+    }
+
+    @Override
+    public void onParametersActivated(@Nullable TrackSelectionParameters parameters) {
+        super.onParametersActivated(parameters);
+        delegate.onParametersActivated(parameters);
+    }
+
+    @Override
+    public void release() {
+        delegate.release();
+        super.release();
+    }
+
+    @Override
+    public void setAudioAttributes(AudioAttributes audioAttributes) {
+        delegate.setAudioAttributes(audioAttributes);
+    }
+
+    @Nullable
+    @Override
+    public RendererCapabilities.Listener getRendererCapabilitiesListener() {
+        return delegate.getRendererCapabilitiesListener();
+    }
 
     /**
-     * Public MappingTrackSelector hook: the player-facing
-     * {@code selectTracks(RendererCapabilities[], TrackGroupArray, ...)}
-     * is final and returns a TrackSelectorResult; subclasses customise
-     * selection here, receiving the mapped groups and per-renderer
-     * format supports, and return configurations + selections.
+     * Public MappingTrackSelector hook. The delegate's final
+     * {@code selectTracks} is invoked directly -- same package, so
+     * the protected method is accessible -- and the FFMPEG renderer
+     * move is applied to its finished result.
      */
     @Override
     protected Pair<RendererConfiguration[], ExoTrackSelection[]> selectTracks(
@@ -83,7 +168,7 @@ public class DecodeTrackSelector extends DefaultTrackSelector {
             @RendererCapabilities.AdaptiveSupport int[] rendererMixedMimeTypeAdaptationSupport,
             MediaSource.MediaPeriodId mediaPeriodId,
             Timeline timeline) throws ExoPlaybackException {
-        Pair<RendererConfiguration[], ExoTrackSelection[]> result = super.selectTracks(
+        Pair<RendererConfiguration[], ExoTrackSelection[]> result = delegate.selectTracks(
                 mappedTrackInfo, rendererFormatSupports,
                 rendererMixedMimeTypeAdaptationSupport, mediaPeriodId, timeline);
         DecoderManager manager = decoderManager;
