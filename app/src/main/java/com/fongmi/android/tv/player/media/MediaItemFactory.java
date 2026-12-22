@@ -66,13 +66,10 @@ public final class MediaItemFactory {
                 .setDrmConfiguration(buildDrmConfig(spec.getDrm()))
                 .setRequestMetadata(buildRequestMetadata(spec))
                 .setMediaMetadata(spec.getMetadata())
-                // Degraded: public MediaItem.Builder has no setAdblock;
-                // the private fork filtered ad segments inside its HLS
-                // parser. There is no app-layer DataSource/network
-                // equivalent, so the adblock preference (including the
-                // custom-settings AI ad-removal toggle that syncs to it)
-                // is kept but no longer filters playback on either
-                // engine.
+                // Public MediaItem.Builder has no setAdblock; ad
+                // filtering is done app-side instead: AdblockDataSource
+                // rewrites HLS media playlists when Setting.isAdblock()
+                // is on (Exo engine only, mpv fetches URLs itself).
                 .setMimeType(spec.getFormat())
                 .setImageDurationMs(15000)
                 .setMediaId(spec.getKey()).build();

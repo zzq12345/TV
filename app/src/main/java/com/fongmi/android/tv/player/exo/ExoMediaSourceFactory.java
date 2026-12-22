@@ -31,6 +31,7 @@ import androidx.media3.extractor.text.SubtitleParser;
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.player.media.ConcatenatingUrl;
 import com.fongmi.android.tv.setting.PreloadSetting;
+import com.fongmi.android.tv.setting.Setting;
 import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Auth;
 import com.github.catvod.utils.Path;
@@ -96,7 +97,13 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
     }
 
     public static DataSource.Factory createDataSourceFactory(Map<String, String> headers, Auth.Context auth) {
-        return createCachedDataSourceFactory(createUpstreamDataSourceFactory(headers, auth));
+        return wrapAdblock(createCachedDataSourceFactory(createUpstreamDataSourceFactory(headers, auth)));
+    }
+
+    // App-layer ad filtering (Exo only; mpv fetches URLs itself and has no
+    // playlist-rewrite hook). Off means no wrapper at all, zero impact.
+    private static DataSource.Factory wrapAdblock(DataSource.Factory factory) {
+        return Setting.isAdblock() ? AdblockDataSource.wrap(factory) : factory;
     }
 
     private static DataSource.Factory createCachedDataSourceFactory(DataSource.Factory upstream) {
