@@ -47,7 +47,8 @@ final class SherpaRecognizerPool {
 
     private static final String TAG = "SubtitleTranslation";
     private static final int SAMPLE_RATE = 16_000;
-    private static final int NUM_THREADS = 2;
+    /** Phones get 4 decode threads; 4-core boxes (N1) stay at 2 to leave room for playback. */
+    private static final int NUM_THREADS = Runtime.getRuntime().availableProcessors() >= 8 ? 4 : 2;
 
     private static final class Entry {
 
@@ -176,8 +177,8 @@ final class SherpaRecognizerPool {
                 .setDecodingMethod("greedy_search")
                 .setEnableEndpoint(true)
                 .setEndpointConfig(EndpointConfig.builder()
-                        .setRule1(EndpointRule.builder().setMustContainNonSilence(false).setMinTrailingSilence(1.6f).setMinUtteranceLength(0f).build())
-                        .setRule2(EndpointRule.builder().setMustContainNonSilence(true).setMinTrailingSilence(0.8f).setMinUtteranceLength(0f).build())
+                        .setRule1(EndpointRule.builder().setMustContainNonSilence(false).setMinTrailingSilence(1.2f).setMinUtteranceLength(0f).build())
+                        .setRule2(EndpointRule.builder().setMustContainNonSilence(true).setMinTrailingSilence(0.6f).setMinUtteranceLength(0f).build())
                         .setRule3(EndpointRule.builder().setMustContainNonSilence(false).setMinTrailingSilence(0f).setMinUtteranceLength(12f).build())
                         .build())
                 .build();

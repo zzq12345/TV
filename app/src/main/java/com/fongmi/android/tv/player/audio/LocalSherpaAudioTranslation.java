@@ -69,8 +69,8 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     private static final int FINISHED = -1;
     private static final int CLOSED = -2;
     private static final int SAMPLE_RATE = 16_000;
-    /** Feed the recognizer in 100 ms slices. */
-    private static final int FEED_SAMPLES = SAMPLE_RATE / 10;
+    /** Feed the recognizer in 50 ms slices so partials surface sooner. */
+    private static final int FEED_SAMPLES = SAMPLE_RATE / 20;
     private static final int FEED_BYTES = FEED_SAMPLES * 2;
     /** Drop PCM that ends more than this far behind playback. */
     private static final long MAX_AUDIO_DELAY_US = 1_500_000;
@@ -78,15 +78,15 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     private static final long CONTINUITY_TOLERANCE_US = 3_000_000;
     private static final int MAX_SEGMENT_CHARS = 160;
     /** Continuous speech may never hit an endpoint; force a final segment. */
-    private static final long MAX_SEGMENT_MS = 6_000;
+    private static final long MAX_SEGMENT_MS = 4_000;
     private static final long TRANSLATE_TIMEOUT_MS = 6_000;
     /** Partial translation is throttled and single-flight. */
-    private static final long PARTIAL_TRANSLATE_MIN_INTERVAL_MS = 800;
-    private static final long PARTIAL_TRANSLATE_TIMEOUT_MS = 3_000;
-    private static final int PARTIAL_TRANSLATE_MIN_CHARS = 12;
+    private static final long PARTIAL_TRANSLATE_MIN_INTERVAL_MS = 350;
+    private static final long PARTIAL_TRANSLATE_TIMEOUT_MS = 2_000;
+    private static final int PARTIAL_TRANSLATE_MIN_CHARS = 6;
     /** Endpoint fragments shorter than this are held and merged into the next segment instead of published alone. */
     private static final int FRAGMENT_MAX_CHARS = 16;
-    private static final long FRAGMENT_HOLD_MS = 3_000;
+    private static final long FRAGMENT_HOLD_MS = 1_500;
     private static final double CJK_SKIP_RATIO = 0.5;
     // Shown as the subtitle while the model loads so the default
     // local path never looks silently dead. Not a string resource:
@@ -108,6 +108,12 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     });
     private final ExecutorService translationExecutor = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "Local speech translation");
+        thread.setDaemon(true);
+        return thread;
+    });
+    /** Partials run apart from finals so neither queues behind the other. */
+    private final ExecutorService partialTranslationExecutor = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "Local speech partial translation");
         thread.setDaemon(true);
         return thread;
     });
@@ -599,7 +605,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         int sequence = segmentSequence.get();
         long positionUs = C.TIME_UNSET; // arrival-based: fed audio is ahead of playhead, media timestamps would delay captions indefinitely on live
         try {
-            translationExecutor.execute(() -> {
+            partialTranslationExecutor.execute(() -> {
                 try {
                     String translated = translateSegment(config.backend(), text, config.targetLanguage(), PARTIAL_TRANSLATE_TIMEOUT_MS);
                     synchronized (captionPublishLock) {
@@ -855,6 +861,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     /** Worker thread only, except the post-finish no-op sweep in close(). */
     private void releaseResources() {
         translationExecutor.shutdown();
+        partialTranslationExecutor.shutdown();
         partialRetryScheduler.shutdown();
         OnlineRecognizer current = recognizer;
         OnlineStream currentStream = stream;
