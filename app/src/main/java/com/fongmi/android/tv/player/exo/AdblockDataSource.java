@@ -147,6 +147,14 @@ final class AdblockDataSource implements DataSource {
     }
 
     private static boolean isPlaylist(DataSpec dataSpec) {
+        // Never intercept local spider-proxy playlists: reading the whole
+        // response and closing upstream disturbs the proxy's rolling live
+        // session (and live playlists are not filtered anyway).
+        String host = dataSpec.uri.getHost();
+        if (host != null && (host.equals("127.0.0.1") || host.equalsIgnoreCase("localhost")
+                || host.equals("::1") || host.equals("[::1]") || host.startsWith("127."))) {
+            return false;
+        }
         String path = dataSpec.uri.getPath();
         return path != null && path.toLowerCase().endsWith(".m3u8");
     }

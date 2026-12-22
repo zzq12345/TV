@@ -122,6 +122,21 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             }
             String scheme = uri.getScheme();
             if (!"http".equals(scheme) && !"https".equals(scheme)) return mediaItem;
+            if (isLoopback(uri)) {
+                // Local spider proxy (e.g. yangshipin.py): the URL is
+                // http://127.0.0.1:port/proxy?type=m3u8&slug=... with no
+                // format field, so it lands here. Probing it is harmful:
+                // the proxy may wait seconds for the first frame (script
+                // default 12s), far beyond the probe timeout, and the
+                // abandoned probe request disturbs its single session;
+                // the timeout fallback then sends an HLS stream to the
+                // progressive extractor and playback fails to load.
+                // Never probe loopback: honour an explicit type marker
+                // in the query instead, otherwise leave the item alone.
+                String loopbackMimeType = loopbackMimeType(uri);
+                return loopbackMimeType == null ? mediaItem
+                        : mediaItem.buildUpon().setMimeType(loopbackMimeType).build();
+            }
             String cacheKey = uri.toString();
             String resolvedMimeType = RESOLVED_MIME_TYPES.get(cacheKey);
             if (resolvedMimeType == null) {
@@ -133,6 +148,29 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             }
             if (resolvedMimeType == null) return mediaItem;
             return mediaItem.buildUpon().setMimeType(resolvedMimeType).build();
+        }
+
+        static boolean isLoopback(Uri uri) {
+            String host = uri.getHost();
+            return host != null && (host.equals("127.0.0.1") || host.equalsIgnoreCase("localhost")
+                    || host.equals("::1") || host.equals("[::1]") || host.startsWith("127."));
+        }
+
+        @Nullable
+        private static String loopbackMimeType(Uri uri) {
+            String type = uri.getQueryParameter("type");
+            if (type != null) {
+                return switch (type.toLowerCase(Locale.ROOT)) {
+                    case "m3u8", "hls" -> MimeTypes.APPLICATION_M3U8;
+                    case "mpd", "dash" -> MimeTypes.APPLICATION_MPD;
+                    default -> null;
+                };
+            }
+            String query = uri.getEncodedQuery();
+            if (query != null && query.toLowerCase(Locale.ROOT).contains("m3u8")) {
+                return MimeTypes.APPLICATION_M3U8;
+            }
+            return null;
         }
 
         /**
