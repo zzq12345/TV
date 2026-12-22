@@ -136,7 +136,6 @@ public enum AudioTranslationService {
     }
 
     @Nullable
-    @Nullable
     public static TrackSelectionOverride selectedAudioTrack(Tracks tracks) {
         return TrackSelectionUtil.getFirstSelectedTrack(tracks, C.TRACK_TYPE_AUDIO);
     }
