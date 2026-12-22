@@ -1055,7 +1055,6 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
         Player previous = playerView.getPlayer();
         boolean texture = render == OutputSetting.RENDER_TEXTURE;
         View surface = VIDEO_SURFACES.get(playerView);
-        boolean created = false;
         if (surface != null && (surface instanceof TextureView) != texture) {
             clearVideoSurface(playerView);
             if (surface.getParent() instanceof ViewGroup parent) parent.removeView(surface);
@@ -1067,14 +1066,29 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
             ViewGroup parent = contentFrame instanceof ViewGroup group ? group : playerView;
             parent.addView(surface, 0, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
             VIDEO_SURFACES.put(playerView, surface);
-            created = true;
         } else if (previous != null && previous != player) {
             clearVideoSurface(playerView);
         }
         playerView.setPlayer(player);
-        if (player == null || (previous == player && !created)) return;
+        if (player == null) return;
+        // Always (re)bind the surface, even when the same player is
+        // re-synced: a previous detach/engine swap may have cleared
+        // the output while playerView.getPlayer() still reports this
+        // player, which left audio/duration running with no picture.
+        // Re-binding the same view is a no-op for ExoPlayer/mpv.
         if (surface instanceof TextureView textureView) player.setVideoTextureView(textureView);
         else if (surface instanceof SurfaceView surfaceView) player.setVideoSurfaceView(surfaceView);
+        // The public PlayerView only hides its opaque black shutter
+        // on onRenderedFirstFrame. Our surface is inserted below the
+        // shutter (index 0), so when the first frame renders before
+        // this view is (re)attached -- e.g. parse auto-switching to
+        // the next site while playback already started -- the shutter
+        // stays up and covers the video (duration/progress visible,
+        // black picture). The surface itself is black until the
+        // first frame, so the shutter is redundant here: hide it
+        // whenever a player is bound.
+        View shutter = playerView.findViewById(androidx.media3.ui.R.id.exo_shutter);
+        if (shutter != null) shutter.setVisibility(View.GONE);
     }
 
     private static void clearVideoSurface(PlayerView playerView) {

@@ -1259,8 +1259,8 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         background.setCornerRadius(ResUtil.dp2px(8));
         mDisplayOverlay.setBackground(background);
         FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        params.gravity = Gravity.BOTTOM | Gravity.START;
-        params.setMargins(ResUtil.dp2px(16), 0, ResUtil.dp2px(16), ResUtil.dp2px(16));
+        params.gravity = Gravity.TOP | Gravity.END;
+        params.setMargins(ResUtil.dp2px(16), ResUtil.dp2px(16), ResUtil.dp2px(16), ResUtil.dp2px(16));
         mBinding.video.addView(mDisplayOverlay, params);
     }
 
