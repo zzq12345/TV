@@ -109,8 +109,12 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
         @NonNull
         @Override
         public MediaSource createMediaSource(@NonNull MediaItem mediaItem) {
-            MediaItem resolved = resolve(mediaItem);
-            return new ContentTypeResolvingMediaSource(delegate.createMediaSource(resolved));
+            // Return the delegate source unwrapped: this factory only
+            // fixes the mime type on the item, and an extra
+            // WrappingMediaSource layer between the player and the
+            // HLS/progressive source is one more timeline/period
+            // forwarding surface that can break playback.
+            return delegate.createMediaSource(resolve(mediaItem));
         }
 
         private MediaItem resolve(MediaItem mediaItem) {

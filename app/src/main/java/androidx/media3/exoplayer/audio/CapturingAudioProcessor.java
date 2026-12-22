@@ -51,10 +51,41 @@ public final class CapturingAudioProcessor implements AudioProcessor, PlaybackPc
         this.delegate = delegate;
     }
 
+    // Player state cached on the application thread. AudioProcessor
+    // callbacks (configure/flush/queueInput) run on the playback
+    // thread, and ExoPlayer getters verify the application thread and
+    // throw IllegalStateException from anywhere else -- which media3
+    // surfaces as ERROR_CODE_FAILED_RUNTIME_CHECK and stops playback
+    // for every stream with audio. Processor callbacks must therefore
+    // never touch the player; they read these cached values instead.
+    private volatile long cachedPositionUs;
+    private volatile Object cachedPeriodUid;
+
     public void bindToPlayer(ExoPlayer player) {
         synchronized (this) {
             this.player = player;
         }
+        player.addListener(new androidx.media3.common.Player.Listener() {
+            @Override
+            public void onPositionDiscontinuity(
+                    androidx.media3.common.Player.PositionInfo oldPosition,
+                    androidx.media3.common.Player.PositionInfo newPosition,
+                    int reason) {
+                cachedPositionUs = Math.max(0, newPosition.positionMs) * 1_000L;
+                cachedPeriodUid = newPosition.periodUid;
+            }
+
+            @Override
+            public void onTimelineChanged(Timeline timeline, int reason) {
+                if (timeline.isEmpty()) {
+                    cachedPeriodUid = null;
+                    return;
+                }
+                int periodIndex = player.getCurrentPeriodIndex();
+                cachedPeriodUid = periodIndex >= 0 && periodIndex < timeline.getPeriodCount()
+                        ? timeline.getUidOfPeriod(periodIndex) : null;
+            }
+        });
     }
 
     // PlaybackPcmCapture
@@ -67,11 +98,15 @@ public final class CapturingAudioProcessor implements AudioProcessor, PlaybackPc
             boundPlayer = player;
             format = inputFormat;
         }
-        if (boundPlayer != null && isTunnelingEnabled(boundPlayer)) return Status.TUNNELING;
+        // Player getters throw IllegalStateException off the
+        // application thread; only consult the player there.
+        boolean onApplicationThread = boundPlayer != null
+                && android.os.Looper.myLooper() == boundPlayer.getApplicationLooper();
+        if (onApplicationThread && isTunnelingEnabled(boundPlayer)) return Status.TUNNELING;
         if (format != null) {
             return isPcmEncoding(format.encoding) ? Status.AVAILABLE : Status.UNSUPPORTED_OUTPUT;
         }
-        if (boundPlayer != null) {
+        if (onApplicationThread) {
             Format audioFormat = boundPlayer.getAudioFormat();
             if (audioFormat != null && isSurroundMimeType(audioFormat.sampleMimeType)
                     && boundPlayer.getPlaybackState() == ExoPlayer.STATE_READY) {
@@ -248,16 +283,13 @@ public final class CapturingAudioProcessor implements AudioProcessor, PlaybackPc
 
     @Nullable
     private Object currentPeriodUidLocked() {
-        if (player == null) return null;
-        Timeline timeline = player.getCurrentTimeline();
-        if (timeline.isEmpty()) return null;
-        int periodIndex = player.getCurrentPeriodIndex();
-        if (periodIndex < 0 || periodIndex >= timeline.getPeriodCount()) return null;
-        return timeline.getUidOfPeriod(periodIndex);
+        // Cached on the application thread; see bindToPlayer. Never
+        // query the player here: this runs on the playback thread.
+        return cachedPeriodUid;
     }
 
     private long playerPositionUsLocked() {
-        return player == null ? 0 : Math.max(0, player.getCurrentPosition()) * 1_000L;
+        return cachedPositionUs;
     }
 
     private static boolean isPcmEncoding(int encoding) {

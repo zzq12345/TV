@@ -10,6 +10,29 @@ import java.nio.charset.StandardCharsets;
 public class ExoErrorMessageProvider {
 
     public String get(PlaybackException e) {
+        return describe(e) + diagnostic(e);
+    }
+
+    // Append the root cause (class + sanitised message) so a user
+    // screenshot identifies the failing layer -- e.g. an
+    // IllegalStateException from a renderer/audio-processor callback
+    // vs an IOException from the network. URLs are stripped so no
+    // stream address or token leaks into the error overlay.
+    private String diagnostic(PlaybackException e) {
+        Throwable cause = e;
+        while (cause.getCause() != null && cause.getCause() != cause) cause = cause.getCause();
+        if (cause == e) return "";
+        String message = cause.getMessage();
+        String detail = cause.getClass().getSimpleName();
+        if (message != null && !message.isBlank()) {
+            String sanitised = message.replaceAll("https?://\\S+", "[URL]")
+                    .replaceAll("\\s+", " ").trim();
+            detail += ": " + sanitised.substring(0, Math.min(sanitised.length(), 160));
+        }
+        return " (" + e.getErrorCodeName() + " / " + detail + ")";
+    }
+
+    private String describe(PlaybackException e) {
         return switch (e.errorCode) {
             case PlaybackException.ERROR_CODE_TIMEOUT -> "Timeout";
             case PlaybackException.ERROR_CODE_UNSPECIFIED -> "Unspecified";

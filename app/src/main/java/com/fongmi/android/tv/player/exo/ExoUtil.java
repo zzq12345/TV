@@ -104,9 +104,19 @@ public final class ExoUtil {
             this.secondaryTextOutput = secondaryTextOutput;
             this.libassPlaybackSession = libassPlaybackSession;
             if (decoderManager != null) setDecoderManager(decoderManager);
-            setEnableDecoderFallback(decoderManager != null);
+            setEnableDecoderFallback(true);
             setEnableSurfaceControlFrameRetention(true);
-            setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON);
+            // Degraded: extension renderers OFF. The only ffmpeg/mpegh
+            // decoder AARs available to this build are old binaries
+            // compiled against a much older media3; loading them into
+            // public media3 1.11.2 risks binary-incompatibility
+            // failures (IllegalState/NoSuchMethod on the playback
+            // thread, surfaced as Failed Runtime Check) on every
+            // stream. MediaCodec renderers handle HLS/VOD/live audio
+            // and video; FFMPEG decoder mode therefore has no
+            // extension renderer to move to and stays on MediaCodec
+            // until a matching ffmpeg AAR exists.
+            setExtensionRendererMode(EXTENSION_RENDERER_MODE_OFF);
             setAudioPassthroughEnabled(OutputSetting.isAudioPassThrough());
             setDolbyVisionOutputPolicy(OutputSetting.getDolbyVisionOutputPolicy());
         }
