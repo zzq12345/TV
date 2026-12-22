@@ -19,7 +19,11 @@ final class AssSubtitleTranslation {
     private static final Pattern DRAWING = Pattern.compile("\\\\p([0-9]+)(?![a-zA-Z])");
 
     static void write(byte[] bytes, Writer output, String language, SubtitleTranslationProvider provider, TranslationCancellation cancellation, TranslatedSubtitleWriter.Progress progress) throws IOException {
-        List<Line> lines = parseLines(decode(bytes), cancellation);
+        write(decodeEmbedded(bytes), output, language, provider, cancellation, progress);
+    }
+
+    static void write(String script, Writer output, String language, SubtitleTranslationProvider provider, TranslationCancellation cancellation, TranslatedSubtitleWriter.Progress progress) throws IOException {
+        List<Line> lines = parseLines(script, cancellation);
         Set<String> unique = collectDialogueTexts(lines, cancellation);
         Map<String, String> translations = TranslatedSubtitleWriter.translate(unique, language, provider, cancellation, progress);
         for (Line line : lines) {
@@ -40,7 +44,7 @@ final class AssSubtitleTranslation {
         return unique;
     }
 
-    private static String decode(byte[] bytes) throws IOException {
+    private static String decodeEmbedded(byte[] bytes) throws IOException {
         Charset charset = StandardCharsets.UTF_8;
         if (bytes.length >= 2 && (bytes[0] == (byte) 0xfe && bytes[1] == (byte) 0xff || bytes[0] == (byte) 0xff && bytes[1] == (byte) 0xfe)) charset = StandardCharsets.UTF_16;
         String text = charset.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();

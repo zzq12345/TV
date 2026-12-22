@@ -14,7 +14,10 @@ import com.fongmi.android.tv.player.effect.audio.AudioEffectBands;
  * setAudioFilterListener (audio EQ cannot be applied or confirmed).
  * Video/audio effect panels therefore report unsupported on mpv and
  * apply* only resets the equalizer to DEFAULT, which the old AAR does
- * support. Playback itself is unaffected.
+ * support. Playback itself is unaffected. Upstream 5.9.8 renamed the
+ * direct-output constant/string and moved audio-effect failure state
+ * into the player (hasAudioEffectError); the old AAR has neither, so
+ * the old constant is kept with the new string resource.
  */
 public final class MpvPlayerEffect implements PlayerEffect {
 
@@ -32,7 +35,7 @@ public final class MpvPlayerEffect implements PlayerEffect {
     @Override
     public int getVideoEffectError() {
         return player.getVideoEffectsSupport() == MpvPlayer.VIDEO_EFFECTS_UNSUPPORTED_DIRECT_DOLBY_VISION_OUTPUT
-                ? R.string.error_video_effect_dolby_vision_passthrough
+                ? R.string.error_video_effect_mpv_direct_output
                 : R.string.error_video_effect_unsupported;
     }
 

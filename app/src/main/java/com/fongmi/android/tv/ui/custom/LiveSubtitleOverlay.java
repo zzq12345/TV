@@ -13,6 +13,13 @@ import com.fongmi.android.tv.setting.SubtitleSetting;
 import java.lang.ref.WeakReference;
 import java.util.List;
 
+// Degraded: upstream 5.9.8 delegates to the private
+// androidx.media3.ui.SubtitleViewOverlay (and SubtitleView.
+// setBottomPosition), neither of which exists in public media3 or
+// the shim layer. The manual WeakReference host/captions management
+// below is the app-layer equivalent: bind/unbind/show/applyStyle
+// keep the upstream semantics, with the captions attached as a plain
+// child view and bottom position approximated by padding fraction.
 public final class LiveSubtitleOverlay {
 
     private static final String TAG = "liveSubtitleTranslation";

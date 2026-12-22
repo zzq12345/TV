@@ -95,6 +95,7 @@ final class VideoSettingPanel implements Player.Listener {
         binding.dolbyVisionGroup.setOnCheckedStateChangeListener(null);
         binding.mpvOutput.mpvGpuNext.setOnClickListener(null);
         binding.mpvOutput.mpvVulkan.setOnClickListener(null);
+        binding.mpvOutput.mpvDirectVideoOutput.setOnClickListener(null);
         previewOriginal(false);
     }
 
@@ -175,6 +176,7 @@ final class VideoSettingPanel implements Player.Listener {
         if (!(eventSource instanceof MpvPlayer mpv)) return;
         binding.mpvOutput.mpvGpuNext.setOnClickListener(this::onMpvGpuNextClicked);
         binding.mpvOutput.mpvVulkan.setOnClickListener(this::onMpvVulkanClicked);
+        binding.mpvOutput.mpvDirectVideoOutput.setOnClickListener(this::onMpvDirectVideoOutputClicked);
         // Degraded: no mpv motion-interpolation listener on the
         // NewTV2 MpvPlayer; mpv controls refresh on player events
         // (onEvents) and explicit callbacks instead.
@@ -187,32 +189,60 @@ final class VideoSettingPanel implements Player.Listener {
     }
 
     private void updateMpvOutput() {
-        Boolean gpuNext = player.getPendingMpvVideoOutput(eventSource, MpvVideoOutputOption.GPU_NEXT);
-        Boolean vulkan = player.getPendingMpvVideoOutput(eventSource, MpvVideoOutputOption.VULKAN);
-        boolean switchingOutput = gpuNext != null || vulkan != null;
-        boolean motionPending = !switchingOutput && isMpvMotionPending();
-        boolean pending = switchingOutput || motionPending;
-        if (!pending && isMpvOutputPreparing()) return;
-        boolean available = switchingOutput || isMpvOutputAvailable();
-        boolean visible = available || (pending && binding.mpvOutput.getRoot().getVisibility() == View.VISIBLE);
+        boolean motionPending = isMpvMotionPending();
+        if (!motionPending && isMpvOutputPreparing()) return;
+        boolean gpuAvailable = isMpvOutputAvailable();
+        boolean directAvailable = isMpvDirectOutputAvailable();
+        // Degraded: upstream asked mpv.isVideoOutputChangePending();
+        // the NewTV2 MpvPlayer has no such query, so pending state
+        // comes from the manager layer (always null while runtime
+        // switching is degraded).
+        boolean switchingOutput = isMpvGpuOutputPending();
+        boolean visible = switchingOutput || gpuAvailable || directAvailable || motionPending && binding.mpvOutput.getRoot().getVisibility() == View.VISIBLE;
         binding.mpvOutput.getRoot().setVisibility(visible ? View.VISIBLE : View.GONE);
         if (!visible) return;
-        boolean canChange = canChangeMpvOutput();
-        updateMpvOutputSwitch(binding.mpvOutput.mpvGpuNext, gpuNext, OutputSetting.isMpvGpuNext(), canChange);
-        updateMpvOutputSwitch(binding.mpvOutput.mpvVulkan, vulkan, OutputSetting.isMpvVulkan(), canChange);
-        binding.mpvOutput.mpvVulkanRow.setVisibility(MpvUtil.isVulkanSupported() ? View.VISIBLE : View.GONE);
+        updateMpvGpuOutput(gpuAvailable, motionPending);
+        updateMpvDirectOutput(directAvailable, motionPending);
     }
 
-    private void updateMpvOutputSwitch(CompoundButton button, @Nullable Boolean pending, boolean enabled, boolean canChange) {
-        button.setChecked(pending != null ? pending : enabled);
-        if (canChange || pending != null) button.setEnabled(pending == null);
-        button.setClickable(canChange && pending == null);
+    private void updateMpvGpuOutput(boolean available, boolean motionPending) {
+        Boolean gpuNext = player.getPendingMpvVideoOutput(eventSource, MpvVideoOutputOption.GPU_NEXT);
+        Boolean vulkan = player.getPendingMpvVideoOutput(eventSource, MpvVideoOutputOption.VULKAN);
+        boolean visible = available || gpuNext != null || vulkan != null || motionPending && binding.mpvOutput.mpvGpuNextRow.getVisibility() == View.VISIBLE;
+        boolean canChange = canChangeMpvOutput();
+        updateMpvOutputSwitch(binding.mpvOutput.mpvGpuNext, gpuNext != null ? gpuNext : OutputSetting.isMpvGpuNext(), gpuNext != null, canChange);
+        updateMpvOutputSwitch(binding.mpvOutput.mpvVulkan, vulkan != null ? vulkan : OutputSetting.isMpvVulkan(), vulkan != null, canChange);
+        binding.mpvOutput.mpvGpuNextRow.setVisibility(visible ? View.VISIBLE : View.GONE);
+        binding.mpvOutput.mpvVulkanRow.setVisibility(visible && MpvUtil.isVulkanSupported() ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateMpvDirectOutput(boolean available, boolean motionPending) {
+        // Degraded: no pending direct-output change can be reported
+        // (see onMpvDirectVideoOutputClicked), so pending is false
+        // and the row only shows while the section is available.
+        boolean pending = false;
+        boolean visible = available || pending || motionPending && binding.mpvOutput.mpvDirectVideoOutputRow.getVisibility() == View.VISIBLE;
+        updateMpvOutputSwitch(binding.mpvOutput.mpvDirectVideoOutput, OutputSetting.isMpvDirectVideoOutput(), pending, canChangeMpvOutput());
+        binding.mpvOutput.mpvDirectVideoOutputRow.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    private void updateMpvOutputSwitch(CompoundButton button, boolean checked, boolean pending, boolean canChange) {
+        button.setChecked(checked);
+        if (canChange || pending) button.setEnabled(!pending);
+        button.setClickable(canChange && !pending);
     }
 
     private boolean isMpvOutputAvailable() {
         // Degraded: runtime mpv video-output switching needs the private
-        // MpvPlayer.VideoOutputOption API, absent from the NewTV2 AAR.
-        // Hide the section instead of offering switches that cannot apply.
+        // MpvPlayer.VideoOutputOption API (canSetVideoOutput /
+        // canSetDirectVideoOutput / canSetVideoOutputOption), absent
+        // from the NewTV2 AAR. Hide the section instead of offering
+        // switches that cannot apply; the saved gpu-next/vulkan/
+        // direct-output preferences still apply at engine build time.
+        return false;
+    }
+
+    private boolean isMpvDirectOutputAvailable() {
         return false;
     }
 
@@ -232,6 +262,8 @@ final class VideoSettingPanel implements Player.Listener {
     }
 
     private boolean isMpvOutputPreparing() {
+        // Degraded: upstream 5.9.8 mpv.isVideoOutputPreparing() is
+        // absent from the NewTV2 MpvPlayer; keep the 5.9.3 check.
         return eventSource instanceof MpvPlayer mpv && mpv.getPlaybackState() == Player.STATE_BUFFERING && mpv.getVideoEffectsSupport() == MpvPlayer.VIDEO_EFFECTS_UNAVAILABLE;
     }
 
@@ -241,6 +273,14 @@ final class VideoSettingPanel implements Player.Listener {
 
     private void onMpvVulkanClicked(View view) {
         setMpvVideoOutput(MpvVideoOutputOption.VULKAN, binding.mpvOutput.mpvVulkan.isChecked());
+    }
+
+    private void onMpvDirectVideoOutputClicked(View view) {
+        // Degraded: no DIRECT_MEDIACODEC in MpvVideoOutputOption and
+        // no runtime direct-output switching on the NewTV2 MpvPlayer
+        // (see isMpvOutputAvailable); revert the switch to the saved
+        // preference instead of applying it.
+        updateMpvOutput();
     }
 
     private void setMpvVideoOutput(MpvVideoOutputOption option, boolean enabled) {
@@ -385,7 +425,7 @@ final class VideoSettingPanel implements Player.Listener {
     }
 
     private void updateControls() {
-        if (isMpvGpuOutputPending() || isMpvMotionPending() || isMpvOutputPreparing()) return;
+        if (isMpvMotionPending() || isMpvOutputPreparing()) return;
         boolean mpv = isMpv();
         boolean sharpnessSupported = supportsSharpness();
         effectsSupported = canSetVideoSetting();

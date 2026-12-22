@@ -110,6 +110,8 @@ final class MotionSettingPanel {
         int index = getOptionIndex(fps);
         checkOption(index);
         for (int i = 0; i < options.length; i++) {
+            // Upstream 5.9.8: exo.canSetTargetFps(fps); the shim controller
+            // has no such method, canSetExoTarget is the equivalent check.
             boolean enabled = canSetExoTarget(OutputSetting.getMotionFps(i), support);
             if (support != FormatSupport.UNKNOWN) options[i].setEnabled(enabled);
             options[i].setClickable(enabled);

@@ -22,6 +22,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
 import androidx.viewbinding.ViewBinding;
+import androidx.media3.common.util.TrackSelectionUtil;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.DialogSubtitleTranslationBinding;
@@ -304,7 +305,7 @@ public final class TrackTranslationDialog {
 
     @Nullable
     private TrackSelectionOverride getSelectedAudioTrack() {
-        return isCurrentPlayback() ? AudioTranslationService.selectedAudioTrack(player.getCurrentTracks()) : null;
+        return isCurrentPlayback() ? TrackSelectionUtil.getFirstSelectedTrack(player.getCurrentTracks(), C.TRACK_TYPE_AUDIO) : null;
     }
 
     private boolean isCurrentAudioTrack(TrackSelectionOverride track) {
@@ -470,7 +471,7 @@ public final class TrackTranslationDialog {
     }
 
     private void onStopTranslation(View view) {
-        finish(audioTrack ? player::stopAudioSubtitleTranslation : player::stopTextSubtitleTranslation);
+        finish(audioTrack ? player::stopAudioSubtitleTranslationAndForgetLive : player::stopTextSubtitleTranslationAndForgetLive);
     }
 
     private void goBack() {
@@ -619,6 +620,9 @@ public final class TrackTranslationDialog {
             int error = player.getAudioSubtitleTranslationError();
             if (error != 0) return error;
         }
+        // Live channels can only use realtime services; a ready
+        // prefetch-only service (e.g. Cloudflare) cannot translate them.
+        if (player.isLive()) return R.string.audio_translation_live_realtime_only;
         return R.string.audio_translation_enable_service;
     }
 

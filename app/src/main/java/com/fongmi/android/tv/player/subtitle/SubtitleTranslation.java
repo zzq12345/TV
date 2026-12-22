@@ -13,7 +13,9 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.text.SubtitleContent;
+import androidx.media3.exoplayer.text.DefaultSubtitleContentLoader;
 import androidx.media3.exoplayer.text.MatroskaSubtitleFileReader;
+import androidx.media3.extractor.text.CharsetDetector;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
@@ -76,7 +78,7 @@ public final class SubtitleTranslation {
     public record EmbeddedSource(int trackNumber, String mimeType) {
 
         public boolean isBitmap() {
-            return MimeTypes.APPLICATION_PGS.equals(mimeType) || MimeTypes.APPLICATION_DVBSUBS.equals(mimeType);
+            return MatroskaSubtitleFileReader.supportsBitmapMimeType(mimeType);
         }
     }
 
@@ -89,11 +91,7 @@ public final class SubtitleTranslation {
     }
 
     public static boolean supports(MediaItem.SubtitleConfiguration source) {
-        return source.id != null && !isTranslated(source.id) && SubtitleFileContent.supports(source.uri) && isTextFile(source.mimeType);
-    }
-
-    private static boolean isTextFile(@Nullable String mimeType) {
-        return MimeTypes.APPLICATION_SUBRIP.equals(mimeType) || MimeTypes.TEXT_VTT.equals(mimeType) || MimeTypes.TEXT_SSA.equals(mimeType);
+        return source.id != null && !isTranslated(source.id) && SubtitleFileContent.supports(source.uri) && DefaultSubtitleContentLoader.supportsMimeType(source.mimeType);
     }
 
     @Nullable
@@ -189,7 +187,7 @@ public final class SubtitleTranslation {
     private Input readExternal(Job job, MediaItem item, MediaItem.SubtitleConfiguration source, String language, boolean ass) throws IOException {
         if (ass) {
             byte[] script = fileContent.read(item, source.uri, job.cancellation);
-            return new Input("ass:" + SubtitleTranslationCache.hash(script), writer -> translateAss(job, script, language, writer), null);
+            return new Input("ass:" + SubtitleTranslationCache.hash(script), writer -> translateExternalAss(job, script, language, writer), null);
         }
         Format format = new Format.Builder().setSampleMimeType(source.mimeType).build();
         SubtitleContent content = fileContent.load(item, source.uri, format, job.cancellation);
@@ -214,7 +212,7 @@ public final class SubtitleTranslation {
         job.cancellation.check();
         if (ass) {
             byte[] script = MatroskaSubtitleFileReader.readAss(uri, source.trackNumber());
-            translateAss(job, script, language, writer);
+            AssSubtitleTranslation.write(script, writer, language, job.service.provider(), job.cancellation, job::onProgress);
         } else {
             SubtitleContent content = model == null
                     ? MatroskaSubtitleFileReader.readText(uri, source.trackNumber(), source.mimeType())
@@ -223,8 +221,8 @@ public final class SubtitleTranslation {
         }
     }
 
-    private void translateAss(Job job, byte[] script, String language, Writer writer) throws IOException {
-        AssSubtitleTranslation.write(script, writer, language, job.service.provider(), job.cancellation, job::onProgress);
+    private void translateExternalAss(Job job, byte[] script, String language, Writer writer) throws IOException {
+        AssSubtitleTranslation.write(CharsetDetector.decode(script), writer, language, job.service.provider(), job.cancellation, job::onProgress);
     }
 
     private void translateText(Job job, SubtitleContent content, String language, Writer writer) throws IOException {

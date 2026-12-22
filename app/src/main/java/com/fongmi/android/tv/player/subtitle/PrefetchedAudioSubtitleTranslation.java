@@ -61,6 +61,10 @@ public final class PrefetchedAudioSubtitleTranslation {
 
     @Nullable private final Call.Factory calls;
     @Nullable private final BooleanSupplier speechModuleAvailable;
+    // Degraded: upstream 5.9.8 keeps an AudioClipReader.Source here
+    // (shared cue index / clip source factory); the shim
+    // AudioClipReader has no Source, so clip extraction re-reads
+    // cues itself (slower MKV seeks) as in the 5.9.3 custom build.
     @Nullable private Session session;
     private long subtitleOffsetMs;
 
@@ -105,10 +109,8 @@ public final class PrefetchedAudioSubtitleTranslation {
     }
 
     public void resetCueIndex() {
-        // Degraded: the private MatroskaExtractor.CueIndex shared
-        // between playback and audio-clip extraction does not exist
-        // in public media3, so there is no cue index to reset. Clip
-        // extraction re-reads cues itself (slower MKV seeks).
+        // Degraded: no shared cue index / AudioClipReader.Source to
+        // reset (see the clipSource note above).
     }
 
     public record Route(int index, Config config, String sourceLanguage) {
@@ -134,6 +136,9 @@ public final class PrefetchedAudioSubtitleTranslation {
         return true;
     }
 
+    // Degraded: upstream 5.9.8 moved this into the private
+    // AudioClipReader.resolveClipItem; the app-layer version from
+    // the 5.9.3 custom build is kept.
     static MediaItem resolveClipItem(Player player, MediaItem item, Format format) {
         MediaItem.LocalConfiguration local = item.localConfiguration;
         if (local == null || !MimeTypes.isMatroska(format.containerMimeType)) return item;
@@ -173,6 +178,7 @@ public final class PrefetchedAudioSubtitleTranslation {
         private final MediaItem item;
         private final DataSource.Factory dataSource;
         private final HlsPlaybackTimeline hlsTimeline;
+
         @Nullable private final File speechCacheDir;
         private final TrackSelectionOverride audioTrack;
         private final int audioChannels;
@@ -204,6 +210,9 @@ public final class PrefetchedAudioSubtitleTranslation {
             this.player = player;
             this.item = item;
             this.dataSource = dataSource;
+            // Degraded: the shim HlsPlaybackTimeline has no
+            // (player, item, isProxy) constructor; proxy items are
+            // treated like any other item here.
             hlsTimeline = new HlsPlaybackTimeline(player, item);
             this.speechCacheDir = scanSpeech ? App.get().getCacheDir() : null;
             this.audioTrack = audioTrack;
@@ -256,7 +265,8 @@ public final class PrefetchedAudioSubtitleTranslation {
                     restartAt(player.getCurrentPosition());
                 }
                 case UNAVAILABLE -> {
-                    fail(R.string.content_translation_failed, false);
+                    if (hasRequiredManifest()) fail(R.string.content_translation_failed, false);
+                    else cancel();
                 }
             }
         }
@@ -277,9 +287,25 @@ public final class PrefetchedAudioSubtitleTranslation {
             else if (events.containsAny(Player.EVENT_IS_PLAYING_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED, Player.EVENT_TIMELINE_CHANGED, Player.EVENT_PLAYBACK_PARAMETERS_CHANGED)) scheduleUpdate(0);
         }
 
+        // Degraded: the shim HlsPlaybackTimeline has no
+        // hasRequiredManifest(). App-layer equivalent of the
+        // upstream gate: non-HLS items never require a manifest;
+        // HLS items require the player manifest to be present, so
+        // translation quietly waits/cancels instead of failing
+        // before the playlist arrives. Proxy-wrapped items are not
+        // treated as HLS here (upstream passes isProxy into the
+        // timeline), so a proxy HLS stream may start extraction
+        // before its manifest is known.
+        private boolean hasRequiredManifest() {
+            if (player.getCurrentManifest() != null) return true;
+            MediaItem.LocalConfiguration local = item.localConfiguration;
+            if (local == null) return false;
+            return Util.inferContentTypeForUriAndMimeType(local.uri, local.mimeType) != C.CONTENT_TYPE_HLS;
+        }
+
         private boolean usable() {
             int state = player.getPlaybackState();
-            return state != Player.STATE_IDLE && state != Player.STATE_ENDED && current.getAsBoolean();
+            return state != Player.STATE_IDLE && state != Player.STATE_ENDED && hasRequiredManifest() && current.getAsBoolean();
         }
 
         private void update() {
@@ -323,19 +349,20 @@ public final class PrefetchedAudioSubtitleTranslation {
             boolean skipWindow = providerFailed && !window.providerExhausted;
             if (providerFailed && window.providerExhausted && switchProvider(window, failure)) return true;
             logFailure(window, failure, skipWindow);
-            if (skipWindow) {
-                skipFailedWindow(window, positionMs);
-            } else {
-                fail(SubtitleTranslationServices.errorMessage(failure.error()), providerFailed);
-            }
+            if (skipWindow) skipFailedWindow(window, positionMs);
+            else fail(SubtitleTranslationServices.errorMessage(failure.error()), providerFailed);
             return true;
         }
 
         private void skipFailedWindow(Job window, long positionMs) {
-            skipWindow(scanSpeech ? window.endMs : Math.max(window.endMs, positionMs));
-            closeWindow();
+            skipCurrentWindow(window, positionMs);
             show("");
             scheduleUpdate(0);
+        }
+
+        private void skipCurrentWindow(Job window, long positionMs) {
+            skipWindow(scanSpeech ? window.endMs : Math.max(window.endMs, positionMs));
+            closeWindow();
         }
 
         private void prefetchFollowingWindows(long positionMs, long durationMs, boolean prefetch) {
@@ -390,13 +417,12 @@ public final class PrefetchedAudioSubtitleTranslation {
         }
 
         private boolean discardExpiredSpeechWindow(long positionMs) {
-            if (contains(prepared, nextMs) && prepared.failure == null && prepared.hasExpired(positionMs)) {
-                skipWindow(prepared.endMs);
-                discardPreparedWindow();
-                return true;
-            }
             SpeechAudioWindows.Window window = scanned.get(nextMs);
             if (window == null || window.clipEndMs() > positionMs) return false;
+            if (contains(prepared, nextMs)) {
+                if (prepared.failure != null) return false;
+                discardPreparedWindow();
+            }
             scanned.remove(nextMs);
             skipWindow(window.endMs());
             return true;
@@ -439,9 +465,11 @@ public final class PrefetchedAudioSubtitleTranslation {
 
         private void readSpeechWindows(SpeechScan source, long clipStartMs, long startMs, long endMs, long startedAt, long windowMs) {
             Consumer<Exception> onError = error -> handler.post(() -> onScanFailure(source, startedAt, error));
-            long minimumWindowMs = active.translator.service() == Service.CLOUDFLARE ? CLOUDFLARE_MIN_FOLLOWING_WINDOW_MS : SpeechAudioWindows.MIN_FOLLOWING_WINDOW_MS;
+            Service service = active.translator.service();
+            long minimumWindowMs = service == Service.CLOUDFLARE ? CLOUDFLARE_MIN_FOLLOWING_WINDOW_MS : SpeechAudioWindows.MIN_FOLLOWING_WINDOW_MS;
             SpeechAudioWindows windows = new SpeechAudioWindows(clipStartMs, startMs, endMs, scanClipEndMs, first && startMs == nextMs,
-                    FIRST_WINDOW_MS, windowMs, minimumWindowMs, CONTEXT_MS, source.detector(), window -> handler.post(() -> onSpeechWindow(source, window, startedAt)), onError);
+                    FIRST_WINDOW_MS, windowMs, minimumWindowMs, CONTEXT_MS, AudioWindowTranslation.requiresSpeechSegments(service), source.detector(),
+                    window -> handler.post(() -> onSpeechWindow(source, window, startedAt)), onError);
             source.reader().readPcm(item, clipStartMs, scanClipEndMs, windows, () -> finishSpeechScan(source, windows, onError), onError::accept);
         }
 
@@ -479,6 +507,7 @@ public final class PrefetchedAudioSubtitleTranslation {
         }
 
         private void startCurrentWindow(long durationMs) {
+            SpeechAudioWindows.Window speech = scanSpeech ? scanned.remove(nextMs) : null;
             if (contains(prepared, nextMs)) {
                 Job window = prepared;
                 prepared = null;
@@ -489,7 +518,7 @@ public final class PrefetchedAudioSubtitleTranslation {
             }
             discardPreparedWindow();
             if (scanSpeech) {
-                job = takeSpeechWindow(nextMs, first);
+                if (speech != null) job = createSpeechJob(speech, first);
                 return;
             }
             job = createWindow(nextMs, durationMs, first);
@@ -500,7 +529,8 @@ public final class PrefetchedAudioSubtitleTranslation {
             long startMs = scanSpeech ? nextSpeechWindowStart(job.endMs) : Math.max(job.endMs, positionMs);
             if (startMs >= durationMs || startMs > positionMs + lookaheadMs() || windowAt(startMs) != null) return;
             if (scanSpeech) {
-                prepared = takeSpeechWindow(startMs, false);
+                SpeechAudioWindows.Window speech = scanned.get(startMs);
+                if (speech != null) prepared = createSpeechJob(speech, false);
                 return;
             }
             prepared = createWindow(startMs, durationMs, false);
@@ -510,12 +540,6 @@ public final class PrefetchedAudioSubtitleTranslation {
         private long nextSpeechWindowStart(long startMs) {
             for (CachedWindow window = windowAt(startMs); window != null && window.silent(); window = windowAt(startMs)) startMs = window.endMs();
             return startMs;
-        }
-
-        @Nullable
-        private Job takeSpeechWindow(long startMs, boolean opening) {
-            SpeechAudioWindows.Window ready = scanned.remove(startMs);
-            return ready == null ? null : createSpeechJob(ready, opening);
         }
 
         private Job createSpeechJob(SpeechAudioWindows.Window ready, boolean opening) {
@@ -653,8 +677,7 @@ public final class PrefetchedAudioSubtitleTranslation {
             };
             var speech = window.speech;
             if (speech == null) return provider.transcribe(Objects.requireNonNull(window.audio), window.clipStartMs, window.clipEndMs, window.cancellation, opening, uploaded);
-            return provider.transcribe(Objects.requireNonNull(speech.audio()), Objects.requireNonNull(speechCacheDir), window.clipStartMs, window.clipEndMs,
-                    Objects.requireNonNull(speech.alignment()), window.cancellation, opening, uploaded);
+            return provider.transcribe(speech, Objects.requireNonNull(speechCacheDir), window.cancellation, opening, uploaded);
         }
 
         private void onUploadComplete(Job window, long elapsedMs) {
@@ -721,6 +744,10 @@ public final class PrefetchedAudioSubtitleTranslation {
 
         private void onWindowFailure(Job window, WindowFailure failure) {
             if (!isPending(window)) return;
+            if (!window.translated.isEmpty()) {
+                window.translated.clear();
+                scheduleUpdate(0);
+            }
             if (window.provider != null && SubtitleTranslationServices.isPermanentFailure(failure.error())) {
                 if (!switchProvider(window, failure)) {
                     logFailure(window, failure, false);
@@ -751,8 +778,15 @@ public final class PrefetchedAudioSubtitleTranslation {
 
         private boolean canRetry(Job window, long delay) {
             if (window.rateLimitRetried) return false;
-            long remaining = window.endMs - subtitlePositionMs(player.getCurrentPosition());
+            long remaining = retryEndMs(window) - subtitlePositionMs(player.getCurrentPosition());
             return player.isPlaying() ? remaining > (delay + RETRY_SUBTITLE_LEAD_MS) * player.getPlaybackParameters().speed : remaining > 0;
+        }
+
+        private long retryEndMs(Job window) {
+            Provider provider = Objects.requireNonNull(window.provider);
+            if (window.speech == null || !AudioWindowTranslation.requiresSpeechSegments(provider.translator.service())) return window.endMs;
+            SpeechAudioAlignment alignment = Objects.requireNonNull(window.speech.alignment());
+            return Math.min(window.endMs, alignment.lastSpeechEndMs());
         }
 
         private void scheduleRateLimitRetry(Job window, String stage, long delay) {
@@ -765,8 +799,7 @@ public final class PrefetchedAudioSubtitleTranslation {
         }
 
         private void skipRateLimitedWindow(Job window, long positionMs) {
-            skipWindow(Math.max(window.endMs, positionMs));
-            closeWindow();
+            skipCurrentWindow(window, positionMs);
             Log.i(TAG, "provider=" + Objects.requireNonNull(window.provider).translator.service() + " action=skip_rate_limited_window mediaStartMs=" + window.startMs);
             scheduleUpdate(0);
         }
@@ -775,7 +808,7 @@ public final class PrefetchedAudioSubtitleTranslation {
             Job window = job;
             if (window == null || window.retryAtMs < 0 || SystemClock.elapsedRealtime() < window.retryAtMs) return;
             window.retryAtMs = -1;
-            if (positionMs >= window.endMs) skipRateLimitedWindow(window, positionMs);
+            if (positionMs >= retryEndMs(window)) skipRateLimitedWindow(window, positionMs);
             else if (window.retryTranslate) restartTranslation(window);
             else transcribe(window);
         }
@@ -785,12 +818,16 @@ public final class PrefetchedAudioSubtitleTranslation {
             translate(window);
         }
 
+        private long markProviderUnavailable(Provider provider, WindowFailure failure) {
+            boolean deferred = failure.error() instanceof SubtitleTranslationProvider.RateLimitedException || provider != active && failure.isRecoverable();
+            long delay = deferred ? provider.translator.rateLimit.deferRecovery() : 0;
+            provider.disabled = !deferred;
+            return delay;
+        }
+
         private boolean switchProvider(Job window, WindowFailure failure) {
             Provider previous = Objects.requireNonNull(window.provider);
-            AudioTranslationRateLimit limit = previous.translator.rateLimit;
-            boolean deferred = failure.error() instanceof SubtitleTranslationProvider.RateLimitedException || previous != active && failure.isRecoverable();
-            long delay = deferred ? limit.deferRecovery() : 0;
-            previous.disabled = !deferred;
+            long delay = markProviderUnavailable(previous, failure);
             Provider next = previous != active ? active : availableProvider(previous);
             if (next == null) return false;
             active = next;
@@ -805,12 +842,8 @@ public final class PrefetchedAudioSubtitleTranslation {
         }
 
         private void discardExpiredWindow(Job window, long positionMs) {
-            if (window == job) {
-                skipWindow(positionMs);
-                closeWindow();
-            } else {
-                discardPreparedWindow();
-            }
+            if (window == job) skipCurrentWindow(window, positionMs);
+            else discardPreparedWindow();
             scheduleUpdate(0);
         }
 
@@ -842,23 +875,31 @@ public final class PrefetchedAudioSubtitleTranslation {
             if (window.firstUploadMs >= 0 || !captions.isEmpty()) provider.failures.reset();
             cacheWindow(window.startMs, new CachedWindow(window.endMs, window.clipEndMs, captions, Objects.requireNonNull(window.context), false));
             long positionMs = Math.max(0, subtitlePositionMs(player.getCurrentPosition()));
-            if (job == window && provider != active && !provider.disabled && captions.stream().anyMatch(caption -> caption.endMs() > positionMs)) {
-                active = provider;
-                provider.translator.rateLimit.recovered();
-                Log.i(TAG, "provider=" + provider.translator.service() + " action=resume mediaStartMs=" + window.startMs);
-            }
-            if (job == window) {
-                advanceTo(scanSpeech ? window.endMs : Math.max(window.endMs, positionMs));
-                closeWindow();
-            } else {
-                discardPreparedWindow();
-            }
+            recoverProvider(window, provider, captions, positionMs);
+            finishPublishedWindow(window, positionMs);
             Log.i(TAG, "provider=" + provider.translator.service().name() + " mediaStartMs=" + window.startMs + " exportedMs=" + (window.extractedAt - window.startedAt)
                     + " translatedMs=" + (window.transcriptionMs + translationMs) + " playheadMs=" + positionMs
                     + " nextMediaMs=" + nextMs + " cues=" + captions.size() + " transcribedMs=" + window.transcriptionMs
                     + " firstUploadMs=" + window.firstUploadMs + " textTranslatedMs=" + translationMs
                     + " mediaEndMs=" + window.endMs + " audioMs=" + (window.clipEndMs - window.clipStartMs));
             scheduleUpdate(0);
+        }
+
+        private void recoverProvider(Job window, Provider provider, List<AudioWindowTranslation.Caption> captions, long positionMs) {
+            if (job != window || provider == active || provider.disabled || captions.stream().noneMatch(caption -> caption.endMs() > positionMs)) return;
+            active = provider;
+            provider.translator.rateLimit.recovered();
+            Log.i(TAG, "provider=" + provider.translator.service() + " action=resume mediaStartMs=" + window.startMs);
+        }
+
+        private void finishPublishedWindow(Job window, long positionMs) {
+            if (job == window) {
+                advanceTo(scanSpeech ? window.endMs : Math.max(window.endMs, positionMs));
+                closeWindow();
+            } else {
+                if (scanSpeech) scanned.remove(window.startMs);
+                discardPreparedWindow();
+            }
         }
 
         private boolean belongsToWindow(AudioWindowTranslation.Caption caption, Job window, WindowContext previous, boolean includeLeadingCaption) {

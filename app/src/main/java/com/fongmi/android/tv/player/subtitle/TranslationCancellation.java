@@ -1,6 +1,8 @@
 package com.fongmi.android.tv.player.subtitle;
 
 import java.io.InterruptedIOException;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 import okhttp3.Call;
@@ -11,7 +13,8 @@ final class TranslationCancellation {
     private final long cueBudgetNanos;
     private long callDeadlineNanos;
     private volatile boolean cancelled;
-    private Call call;
+    private volatile boolean timedOut;
+    private final Map<Thread, Call> calls = new HashMap<>();
 
     TranslationCancellation() {
         cueBudgetNanos = 0;
@@ -36,20 +39,37 @@ final class TranslationCancellation {
     }
 
     synchronized Call track(Call call) {
-        this.call = call;
+        calls.put(Thread.currentThread(), call);
         if (isLive()) call.timeout().deadlineNanoTime(callDeadlineNanos);
-        if (cancelled) call.cancel();
+        if (cancelled || Thread.currentThread().isInterrupted()) call.cancel();
         return call;
     }
 
-    synchronized void cancel() {
+    synchronized void untrack(Call call) {
+        calls.remove(Thread.currentThread(), call);
+    }
+
+    synchronized void cancelCalls() {
+        for (Call call : calls.values()) call.cancel();
+    }
+
+    void cancel() {
+        cancel(false);
+    }
+
+    synchronized void cancel(boolean timedOut) {
+        this.timedOut = timedOut;
         cancelled = true;
-        if (call != null) call.cancel();
+        cancelCalls();
         notifyAll();
     }
 
     boolean isCancelled() {
         return cancelled;
+    }
+
+    boolean wasAborted() {
+        return (cancelled || Thread.currentThread().isInterrupted()) && !timedOut;
     }
 
     void check() throws InterruptedIOException {

@@ -74,6 +74,9 @@ public final class MpvUtil {
     }
 
     public static boolean isVulkanSupported() {
+        // Degraded: upstream 5.9.8 delegates to the private
+        // MpvAndroidOptions.supportsVulkan, absent from the old AAR;
+        // the PackageManager Vulkan 1.2 check it replaced is kept.
         return App.get().getPackageManager().hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, VULKAN_1_2);
     }
 
@@ -108,25 +111,39 @@ public final class MpvUtil {
         player.setSubtitleOptions(buildSubtitleOptions(SubtitleSetting.getFont()));
     }
 
-    static MpvPlayerConfig buildConfig(VideoOptions videoOptions) {
+    static int getPreloadSeconds() {
+        return PreloadSetting.isEnabled() ? PreloadSetting.getTimeSeconds() : 0;
+    }
+
+    // Upstream 5.9.8 signature (explicit gpuNext/vulkan/preload/proxy/
+    // motion/vulkanSupported instead of the VideoOptions record).
+    static MpvPlayerConfig buildConfig(boolean gpuNext, boolean vulkan, int preloadSeconds, String proxyUrl, int motionFps, boolean vulkanSupported) {
         ExternalFont.Item font = SubtitleSetting.getFont();
         File cacheDir = Path.mpvCache();
         ExternalFont.prepareAndroidFontConfig();
         // Degraded: the NewTV2 MpvPlayerConfig.Builder has no
-        // setDataSourceFactory (mpv fetches streams itself instead of
-        // through the app cache/OkHttp data source), no
         // setDefaultFontDirectories / addConfigDirectory (the mpv
         // config directory and default font directory are not handed
         // over, so user mpv.conf there is not picked up through this
         // path), no setSecondarySubtitleAutoSelectionExclusion, no
-        // setSubtitleLayoutDefaults and no setProxyUrl (mpv does not
-        // go through the local proxy). Core playback, TLS CA,
-        // subtitle options, Android options and disk cache below are
-        // the parts the old AAR does support.
+        // setAndroidSubtitleLayoutDefaults (5.9.8 replacement for
+        // setSubtitleLayoutDefaults), no setProxyUrl (proxyUrl is
+        // therefore unused here; proxy:// media URIs are resolved at
+        // the app layer in MpvPlayerEngine instead) and no
+        // addAndroidPlaybackDefaults / setPreferDirectVideoOutput on
+        // the Android options (the direct-video-output preference
+        // does not apply on the old AAR, and motionFps is always 0,
+        // see getMotionFps). Upstream also dropped the app
+        // DataSource factory in 5.9.8, matching this degraded build.
+        // Core playback, TLS CA, subtitle options, Android options
+        // and disk cache below are what the old AAR does support.
         MpvPlayerConfig.Builder builder = new MpvPlayerConfig.Builder();
-        addAndroidOptions(builder, cacheDir, videoOptions);
+        MpvAndroidOptions.Builder options = new MpvAndroidOptions.Builder().setShaderCacheDirectory(cacheDir).setAudioPassthroughEnabled(OutputSetting.isAudioPassThrough()).setDolbyVisionOutputPolicy(OutputSetting.getDolbyVisionOutputPolicy());
+        options.setGpuNextEnabled(gpuNext);
+        options.setVulkanEnabled(vulkanSupported && vulkan);
+        builder.addAndroidDefaults(options.build());
         builder.addTlsCaFileFromAsset(App.get(), ASSET_CA_FILE, Path.files(ASSET_CA_FILE)).addAndroidSubtitleOptions(App.get(), buildSubtitleOptions(font));
-        if (PreloadSetting.isEnabled()) builder.addDiskCacheOptions(cacheDir, PreloadSetting.getTimeSeconds());
+        if (preloadSeconds > 0) builder.addDiskCacheOptions(cacheDir, preloadSeconds);
         return builder.build();
     }
 
@@ -138,25 +155,6 @@ public final class MpvUtil {
             return List.of();
         }
     }
-
-    static VideoOptions getVideoOptions() {
-        boolean vulkanSupported = isVulkanSupported();
-        int fps = getMotionFps();
-        boolean motion = fps > 0;
-        return new VideoOptions(fps, OutputSetting.isMpvGpuNext() || motion, vulkanSupported && (OutputSetting.isMpvVulkan() || motion), vulkanSupported);
-    }
-
-    static void addAndroidOptions(MpvPlayerConfig.Builder config, File shaderCacheDirectory, VideoOptions videoOptions) {
-        MpvAndroidOptions.Builder options = new MpvAndroidOptions.Builder().setShaderCacheDirectory(shaderCacheDirectory).setAudioPassthroughEnabled(OutputSetting.isAudioPassThrough()).setDolbyVisionOutputPolicy(OutputSetting.getDolbyVisionOutputPolicy());
-        options.setGpuNextEnabled(videoOptions.gpuNext());
-        options.setVulkanEnabled(videoOptions.vulkan());
-        // Degraded: no setMotionInterpolationFps /
-        // setAllowMotionInterpolationOutputChange on the old builder
-        // (see getMotionFps).
-        config.addAndroidDefaults(options.build());
-    }
-
-    record VideoOptions(int motionFps, boolean gpuNext, boolean vulkan, boolean vulkanSupported) {}
 
     static MpvSubtitleOptions buildSubtitleOptions(@Nullable ExternalFont.Item font) {
         // Degraded: the NewTV2 MpvSubtitleOptions.Builder has no

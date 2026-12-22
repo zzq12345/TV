@@ -49,13 +49,13 @@ public class PlayerSetting {
         String key = getDecoderModeKey(engine, trackType);
         if (key == null) return DecoderMode.AUTO;
         String value = Prefers.getString(key);
-        for (DecoderMode mode : DecoderMode.values()) if (mode.name().equals(value) && isDecoderModeSupported(engine, mode)) return mode;
+        for (DecoderMode mode : DecoderMode.values()) if (mode.name().equals(value) && isDecoderModeSupported(engine, trackType, mode)) return mode;
         return DecoderMode.AUTO;
     }
 
     public static void putDecoderMode(int engine, @C.TrackType int trackType, DecoderMode mode) {
         String key = getDecoderModeKey(engine, trackType);
-        if (key != null && isDecoderModeSupported(engine, mode)) Prefers.put(key, mode.name());
+        if (key != null && isDecoderModeSupported(engine, trackType, mode)) Prefers.put(key, mode.name());
     }
 
     @Nullable
@@ -69,8 +69,12 @@ public class PlayerSetting {
         };
     }
 
-    private static boolean isDecoderModeSupported(int engine, DecoderMode mode) {
-        return engine != ENGINE_MPV || mode != DecoderMode.SOFTWARE;
+    private static boolean isDecoderModeSupported(int engine, @C.TrackType int trackType, DecoderMode mode) {
+        // Degraded: no MpvDecoderMode.getSupportedModes on the old
+        // mpv AAR; video modes only, matching MpvPlayerEngine.
+        if (engine == ENGINE_MPV) return trackType == C.TRACK_TYPE_VIDEO
+                && mode != DecoderMode.SOFTWARE;
+        return androidx.media3.exoplayer.DecoderMode.getSupportedModes(trackType).contains(mode);
     }
 
     public static boolean isDebug() {

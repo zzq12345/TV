@@ -4,8 +4,10 @@ import android.net.Uri;
 
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
+import androidx.media3.common.MediaEdition;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaMetadata;
+import androidx.media3.common.MediaSegment;
 import androidx.media3.common.MimeTypes;
 
 import com.fongmi.android.tv.bean.Danmaku;
@@ -13,6 +15,8 @@ import com.fongmi.android.tv.bean.Drm;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Sub;
 import com.fongmi.android.tv.bean.Timeshift;
+import com.fongmi.android.tv.player.PlaybackReporter;
+import com.fongmi.android.tv.player.extractor.SabrSource;
 import com.fongmi.android.tv.player.subtitle.SubtitleTranslation;
 import com.fongmi.android.tv.setting.Setting;
 import com.github.catvod.utils.Auth;
@@ -23,6 +27,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 public class PlaySpec {
@@ -36,12 +41,18 @@ public class PlaySpec {
     private String format;
     private String key;
     private String url;
-    private Drm drm;
+    private Concatenation concatenation;
+    private final Drm drm;
+    @Nullable private Drm timeshiftDrm;
     private Auth.Context auth;
+    private SabrSource sabr;
+    private String youTubeVideoId;
     private Timeshift timeshift;
+    private String rtspRange;
     private long endingMs;
     private Float initialSpeed;
-    private int isoEditionIndex = C.INDEX_UNSET;
+    @Nullable private PlaybackReporter.Target playbackReporter;
+    @Nullable private MediaEdition isoEdition;
 
     private PlaySpec(String key, String url, Map<String, String> headers, String format, Drm drm, List<Sub> subs, List<Danmaku> danmakus, MediaMetadata metadata) {
         this.key = key;
@@ -66,17 +77,29 @@ public class PlaySpec {
     }
 
     public static PlaySpec from(Result result, String key, MediaMetadata metadata) {
-        PlaySpec spec = new PlaySpec(key, result.getRealUrl(), result.getHeader(), result.getFormat(), result.getDrm(), result.getSubs(), result.getDanmaku(), metadata);
-        spec.auth = result.getAuth();
-        spec.timeshift = result.getTimeshift();
-        return spec;
+        return from(result, key, metadata, false);
     }
 
     public static PlaySpec fromParse(Result result, String key, MediaMetadata metadata) {
-        PlaySpec spec = new PlaySpec(key, null, null, result.getFormat(), result.getDrm(), result.getSubs(), result.getDanmaku(), metadata);
+        return from(result, key, metadata, true);
+    }
+
+    private static PlaySpec from(Result result, String key, MediaMetadata metadata, boolean parse) {
+        PlaySpec spec = new PlaySpec(key, parse ? null : result.getRealUrl(), parse ? null : result.getHeader(), result.getFormat(), result.getDrm(), result.getSubs(), result.getDanmaku(), metadata);
+        if (!parse) {
+            spec.sabr = result.getSabr();
+            spec.youTubeVideoId = result.getYouTubeVideoId();
+        }
         spec.auth = result.getAuth();
         spec.timeshift = result.getTimeshift();
+        spec.rtspRange = result.getRtspRange();
+        spec.playbackReporter = result.getPlaybackReporter();
         return spec;
+    }
+
+    @Nullable
+    public PlaybackReporter.Target getPlaybackReporter() {
+        return playbackReporter;
     }
 
     public String getKey() {
@@ -112,27 +135,70 @@ public class PlaySpec {
 
     public void setUrl(String url) {
         this.url = url;
+        sabr = null;
+        youTubeVideoId = null;
+    }
+
+    public SabrSource getSabr() {
+        return sabr;
+    }
+
+    @Nullable
+    public String getYouTubeVideoId() {
+        return youTubeVideoId;
     }
 
     public Uri getUri() {
-        String source = auth == null ? url : auth.getUrl(url, headers == null ? Map.of() : headers);
+        String source = auth == null || auth.isSmb() ? url : auth.getUrl(url, headers == null ? Map.of() : headers);
         return ConcatenatingUrl.matches(source) ? Uri.parse(source) : UriUtil.uri(source);
+    }
+
+    public List<MediaSegment> getSegments(Uri source) {
+        if (!ConcatenatingUrl.matches(source.toString())) return List.of();
+        if (concatenation == null || !concatenation.uri().equals(source)) concatenation = new Concatenation(source, ConcatenatingUrl.parse(source.toString(), UriUtil::uri));
+        return concatenation.segments();
     }
 
     public Auth.Context getAuth() {
         return auth;
     }
 
+    @Nullable
+    public String getRtspRange() {
+        // Degraded: public RtspMediaSource has no resolveRange and
+        // ignores RTSP ranges; resolve app-side only so engine
+        // selection still sees that a range was requested. An
+        // explicit range wins, then a Range request header, and
+        // only for rtsp(s) URLs.
+        String scheme = UriUtil.scheme(url);
+        if (!"rtsp".equals(scheme) && !"rtsps".equals(scheme)) return null;
+        if (rtspRange != null && !rtspRange.isBlank()) return rtspRange;
+        if (headers == null) return null;
+        String range = headers.get(HttpHeaders.RANGE);
+        return range != null ? range : headers.get("range");
+    }
+
     public Timeshift getTimeshift() {
         return timeshift;
     }
 
-    public int getIsoEditionIndex() {
-        return isoEditionIndex;
+    public void applyTimeshiftSource(Result source) {
+        url = source.getRealUrl();
+        sabr = source.getSabr();
+        youTubeVideoId = source.getYouTubeVideoId();
+        format = source.getFormat();
+        headers = new HashMap<>(source.getHeader());
+        timeshiftDrm = source.getDrm();
+        rtspRange = source.getRtspRange();
     }
 
-    public void setIsoEditionIndex(int isoEditionIndex) {
-        this.isoEditionIndex = isoEditionIndex;
+    @Nullable
+    public MediaEdition getIsoEdition() {
+        return isoEdition;
+    }
+
+    public void setIsoEdition(@Nullable MediaEdition isoEdition) {
+        this.isoEdition = isoEdition;
     }
 
     public Map<String, String> getHeaders() {
@@ -154,9 +220,19 @@ public class PlaySpec {
         headers.put(HttpHeaders.CACHE_CONTROL, "no-cache");
     }
 
+    @Nullable
     public String getFormat() {
-        if ((format == null || format.isEmpty()) && url != null && url.contains("/proxy/mpd/")) return MimeTypes.APPLICATION_MPD;
-        return format;
+        if (sabr != null) return MimeTypes.APPLICATION_MPD;
+        String mime = format == null ? "" : format.trim();
+        return mime.isEmpty() || MimeTypes.APPLICATION_OCTET_STREAM.equalsIgnoreCase(mime) ? null : normalizeFormat(mime);
+    }
+
+    private static String normalizeFormat(String format) {
+        return switch (format.toLowerCase(Locale.ROOT)) {
+            case "hls", "m3u8", "application/x-mpegurl", "application/vnd.apple.mpegurl", "audio/x-mpegurl", "audio/mpegurl" -> MimeTypes.APPLICATION_M3U8;
+            case "dash", "mpd", "application/dash+xml" -> MimeTypes.APPLICATION_MPD;
+            default -> format;
+        };
     }
 
     public void setFormat(String format) {
@@ -164,7 +240,7 @@ public class PlaySpec {
     }
 
     public Drm getDrm() {
-        return drm;
+        return timeshiftDrm == null ? drm : timeshiftDrm;
     }
 
     public List<Sub> getSubs() {
@@ -196,6 +272,9 @@ public class PlaySpec {
     }
 
     private record TranslationKey(SubtitleTranslation.Source source, String language) {
+    }
+
+    private record Concatenation(Uri uri, List<MediaSegment> segments) {
     }
 
     public List<Danmaku> getDanmakus() {

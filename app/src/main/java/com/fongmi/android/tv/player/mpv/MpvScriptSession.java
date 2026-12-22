@@ -16,7 +16,10 @@ import java.util.Map;
  * (setLogListener / setStartupScripts / loadScript / getScriptData /
  * getInputBindings / unloadScript / runScriptBinding are all absent),
  * so Lua startup scripts and script buttons cannot run on mpv in this
- * hybrid build. The public interface is kept so callers compile
+ * hybrid build. Upstream 5.9.8 replaced the polling runner with a
+ * private MpvScriptClient (openScript/addScriptDataListener/
+ * getScriptBindings), which the old AAR also lacks, so none of that
+ * logic can be kept here. The public interface is kept so callers compile
  * unchanged: every enabled script reports ERROR, run() returns false
  * (the UI shows the mpv_script_unavailable toast) and bindings() is
  * empty. Script definitions themselves are still stored by

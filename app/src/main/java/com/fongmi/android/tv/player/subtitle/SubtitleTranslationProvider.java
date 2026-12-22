@@ -22,6 +22,10 @@ interface SubtitleTranslationProvider {
         return 1;
     }
 
+    default boolean supportsDialogueContext() {
+        return false;
+    }
+
     default List<String> translateSegments(List<String> texts, String language, List<String> context, TranslationCancellation cancellation) throws IOException {
         List<String> results = new ArrayList<>(texts.size());
         for (String text : texts) results.add(translate(text, language, cancellation));

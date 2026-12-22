@@ -14,10 +14,12 @@ import androidx.media3.common.util.TrackSelectionRestorer;
 import com.fongmi.android.tv.bean.Track;
 import com.fongmi.android.tv.setting.OutputSetting;
 
-import java.util.List;
+import java.util.Objects;
 import java.util.StringJoiner;
 
 public class TrackUtil {
+
+    private static final String FORMAT_KEY_PREFIX = "media3-format-key:1:";
 
     public static TrackSelectionParameters buildSelectionParameters(TrackSelectionParameters.Builder builder) {
         if (OutputSetting.isPreferAAC()) builder.setPreferredAudioMimeType(MimeTypes.AUDIO_AAC);
@@ -25,7 +27,7 @@ public class TrackUtil {
         return builder.setForceHighestSupportedBitrate(true).build();
     }
 
-    public static String describeFormat(Format format) {
+    private static String describeLegacyFormat(Format format) {
         StringJoiner joiner = new StringJoiner(",");
         if (format.id != null) joiner.add(format.id);
         if (format.label != null) joiner.add(format.label);
@@ -41,12 +43,8 @@ public class TrackUtil {
         return joiner.toString();
     }
 
-    public static int count(Tracks tracks, int type) {
-        return tracks.getGroups().stream().filter(trackGroup -> trackGroup.getType() == type).mapToInt(trackGroup -> trackGroup.length).sum();
-    }
-
     public static Track createTrack(int type, String name, Format format, int ordinal) {
-        Track track = new Track(type, name, describeFormat(format));
+        Track track = new Track(type, name, FORMAT_KEY_PREFIX + TrackSelectionMatcher.getFormatKey(format));
         track.setLabel(format.label);
         track.setLanguage(format.language);
         track.setMimeType(format.sampleMimeType);
@@ -56,31 +54,14 @@ public class TrackUtil {
 
     @Nullable
     public static Track fromSelection(Tracks tracks, TrackSelectionOverride selection, int role) {
-        if (selection.trackIndices.size() != 1) return null;
-        int selectionIndex = selection.trackIndices.get(0);
-        int ordinal = 0;
-        for (Tracks.Group group : tracks.getGroups()) {
-            if (group.getType() != selection.getType()) continue;
-            for (int i = 0; i < group.length; i++) {
-                if (group.getMediaTrackGroup().equals(selection.mediaTrackGroup) && i == selectionIndex) return createSelectedTrack(group, i, ordinal, role);
-                ordinal++;
-            }
-        }
-        return null;
-    }
-
-    private static Track createSelectedTrack(Tracks.Group group, int index, int ordinal, int role) {
-        Format format = group.getTrackFormat(index);
+        int ordinal = TrackSelectionMatcher.getTrackOrdinal(tracks, selection);
+        if (ordinal == C.INDEX_UNSET) return null;
+        Format format = TrackSelectionMatcher.getFormat(selection);
         String name = format.label == null ? "" : format.label;
-        Track track = createTrack(group.getType(), name, format, ordinal);
+        Track track = createTrack(selection.getType(), name, format, ordinal);
         track.setRole(role);
         track.setSelected(true);
         return track;
-    }
-
-    public static void reset(Player player) {
-        TrackSelectionParameters parameters = player.getTrackSelectionParameters().buildUpon().clearOverrides().setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, false).setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build();
-        player.setTrackSelectionParameters(parameters);
     }
 
     @Nullable
@@ -90,24 +71,23 @@ public class TrackUtil {
 
     @Nullable
     private static TrackSelectionOverride findSelection(Tracks tracks, Track track) {
-        String signature = track.getFormat();
-        return TrackSelectionMatcher.find(tracks, track.getType(), track.getOrdinal(), track.getLabel(), track.getLanguage(), track.getMimeType(), format -> signature != null && signature.equals(describeFormat(format)));
+        return TrackSelectionMatcher.find(tracks, track.getType(), track.getOrdinal(), track.getLabel(), track.getLanguage(), track.getMimeType(), format -> matchesFormat(track, format));
     }
 
-    public static void setTrackSelection(Player player, TrackSelectionOverride override) {
-        TrackSelectionParameters.Builder builder = player.getTrackSelectionParameters().buildUpon().setOverrideForType(override);
-        if (override.getType() == C.TRACK_TYPE_TEXT && !override.trackIndices.isEmpty()) builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false);
-        player.setTrackSelectionParameters(builder.build());
+    private static boolean matchesFormat(Track track, Format format) {
+        String key = track.getFormat();
+        if (key == null) return false;
+        if (key.startsWith(FORMAT_KEY_PREFIX)) return key.substring(FORMAT_KEY_PREFIX.length()).equals(TrackSelectionMatcher.getFormatKey(format));
+        if (track.getLabel() != null && !Objects.equals(track.getLabel(), format.label)) return false;
+        if (track.getLanguage() != null && !Objects.equals(track.getLanguage(), format.language)) return false;
+        if (track.getMimeType() != null && !Objects.equals(track.getMimeType(), format.sampleMimeType)) return false;
+        return key.equals(describeLegacyFormat(format));
     }
 
     @Nullable
     public static TrackSelectionOverride findRestorationOverride(Tracks tracks, Track track) {
         if (track.isSecondary()) return null;
-        TrackSelectionOverride selection = findSelection(tracks, track);
-        if (selection != null) return track.isSelected() ? selection : new TrackSelectionOverride(selection.mediaTrackGroup, List.of());
-        if (track.isSelected() || track.getType() != C.TRACK_TYPE_TEXT) return null;
-        for (Tracks.Group group : tracks.getGroups()) if (group.getType() == C.TRACK_TYPE_TEXT) return new TrackSelectionOverride(group.getMediaTrackGroup(), List.of());
-        return null;
+        return TrackSelectionRestorer.resolvePrimaryOverride(tracks, track.getType(), track.isSelected(), findSelection(tracks, track));
     }
 
     public static TrackSelectionRestorer.Selection toTrackRestoration(Track track) {

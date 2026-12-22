@@ -63,6 +63,10 @@ final class SpeechAudioAlignment {
         return new SpeechAudioAlignment(startMs, analyzedEndMs, remainingSpeech, quiet);
     }
 
+    long lastSpeechEndMs() {
+        return speech.isEmpty() ? clipStartMs : speech.get(speech.size() - 1).endMs();
+    }
+
     List<Span> speechSegments() {
         List<Span> result = new ArrayList<>();
         for (Span span : speech) {

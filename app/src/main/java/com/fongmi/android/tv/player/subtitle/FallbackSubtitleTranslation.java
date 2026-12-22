@@ -33,6 +33,11 @@ final class FallbackSubtitleTranslation implements SubtitleTranslationProvider {
     }
 
     @Override
+    public boolean supportsDialogueContext() {
+        return providers.stream().anyMatch(provider -> provider.translator.supportsDialogueContext());
+    }
+
+    @Override
     public String translate(String text, String language, TranslationCancellation cancellation) throws IOException {
         return translateSegments(List.of(text), language, List.of(), cancellation).get(0);
     }
@@ -58,24 +63,32 @@ final class FallbackSubtitleTranslation implements SubtitleTranslationProvider {
                 try {
                     List<String> result = translateWith(provider.translator, texts, language, context, cancellation);
                     cancellation.check();
-                    provider.failures.reset();
-                    if (!cancellation.isLive()) activeIndex = index;
-                    if (index != 0) usedFallback = true;
+                    onTranslated(index, provider, cancellation);
                     return result;
                 } catch (IOException e) {
                     recordProviderError(index, provider, e);
+                    boolean shouldLeave = !cancellation.wasAborted() && shouldLeaveProvider(index, provider, e, cancellation);
                     cancellation.check();
                     failure = e;
-                    if (provider.unavailable != null || providers.size() == 1) break;
-                    if (advanceAfterRepeatedFailure(index, provider, e)) break;
-                    if (!cancellation.isLive()) continue;
-                    if (e instanceof RateLimitedException && !canWaitFor(provider, cancellation)) break;
-                    throw e;
+                    if (shouldLeave) break;
+                    if (cancellation.isLive()) throw e;
                 }
             }
         }
         if (failure == null) throw new IOException("No subtitle translation service");
         throw failure;
+    }
+
+    private void onTranslated(int index, Provider provider, TranslationCancellation cancellation) {
+        provider.failures.reset();
+        if (!cancellation.isLive()) activeIndex = index;
+        if (index != 0) usedFallback = true;
+    }
+
+    private boolean shouldLeaveProvider(int index, Provider provider, IOException error, TranslationCancellation cancellation) {
+        if (provider.unavailable != null || providers.size() == 1) return true;
+        if (advanceAfterRepeatedFailure(index, provider, error)) return true;
+        return cancellation.isLive() && error instanceof RateLimitedException && !canWaitFor(provider, cancellation);
     }
 
     private void recordProviderError(int index, Provider provider, IOException error) {
@@ -108,7 +121,7 @@ final class FallbackSubtitleTranslation implements SubtitleTranslationProvider {
 
     private void reserveFallbackTime(int index, int remainingProviders, TranslationCancellation cancellation) {
         if (!cancellation.isLive()) return;
-        boolean canReserve = cancellation.remainingMillis() >= FALLBACK_RESERVE_MS + MIN_LIVE_ATTEMPT_MS && hasReadyFallback(index, remainingProviders);
+        boolean canReserve = providers.get(index).failures.willReachLimit() && cancellation.remainingMillis() >= FALLBACK_RESERVE_MS + MIN_LIVE_ATTEMPT_MS && hasReadyFallback(index, remainingProviders);
         cancellation.reserveTimeForFallback(canReserve ? FALLBACK_RESERVE_MS : 0);
     }
 
@@ -150,11 +163,8 @@ final class FallbackSubtitleTranslation implements SubtitleTranslationProvider {
         }
 
         private void recordServiceError(IOException error) {
-            if (SubtitleTranslationServices.isPermanentFailure(error)) {
-                unavailable = error;
-            } else if (error instanceof RateLimitedException limited && limited.retryDelayMs > 0) {
-                retryAtNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(limited.retryDelayMs);
-            }
+            if (SubtitleTranslationServices.isPermanentFailure(error)) unavailable = error;
+            else if (error instanceof RateLimitedException limited && limited.retryDelayMs > 0) retryAtNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(limited.retryDelayMs);
         }
 
         private long retryDelayMs() {

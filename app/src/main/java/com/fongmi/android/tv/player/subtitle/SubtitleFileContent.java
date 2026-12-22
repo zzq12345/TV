@@ -16,9 +16,14 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.util.Set;
 
+// Degraded: upstream 5.9.8 moved the loader interface into the
+// private SubtitleContent.Loader; the shim SubtitleContent has no
+// Loader, so the app-layer SubtitleTranscriptSession.Loader from the
+// 5.9.3 custom build is kept (ExoPlayerSession.setLoader expects
+// it). The upstream "proxy" scheme addition below is retained.
 public final class SubtitleFileContent implements SubtitleTranscriptSession.Loader {
 
-    private static final Set<String> SUPPORTED_SCHEMES = Set.of("file", "content", "http", "https");
+    private static final Set<String> SUPPORTED_SCHEMES = Set.of("file", "content", "http", "https", "proxy");
 
     @Override
     public SubtitleContent load(MediaItem item, Uri uri, Format format) throws IOException {
