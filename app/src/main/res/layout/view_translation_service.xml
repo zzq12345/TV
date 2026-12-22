@@ -136,6 +136,57 @@
 
         </androidx.appcompat.widget.LinearLayoutCompat>
 
+
+        <androidx.appcompat.widget.LinearLayoutCompat
+            android:id="@+id/localModel"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="@dimen/playback_dialog_inset"
+            android:layout_marginTop="@dimen/service_dialog_first_field_spacing"
+            android:layout_marginEnd="@dimen/playback_dialog_inset"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <com.google.android.material.textview.MaterialTextView
+                android:id="@+id/localModelStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:textAppearance="?attr/textAppearanceBodyMedium"
+                android:textColor="?attr/colorOnSurfaceVariant" />
+
+            <com.google.android.material.progressindicator.LinearProgressIndicator
+                android:id="@+id/localModelProgress"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/playback_dialog_spacing"
+                android:visibility="gone" />
+
+            <com.google.android.flexbox.FlexboxLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="@dimen/playback_dialog_spacing"
+                app:flexWrap="wrap">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/localModelDownload"
+                    style="@style/PlaybackDialogTab"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="@dimen/playback_dialog_spacing"
+                    android:text="@string/audio_translation_local_model_download" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/localModelDelete"
+                    style="@style/PlaybackDialogTab"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/audio_translation_local_model_delete"
+                    android:visibility="gone" />
+
+            </com.google.android.flexbox.FlexboxLayout>
+
+        </androidx.appcompat.widget.LinearLayoutCompat>
+
         <com.google.android.material.textfield.TextInputLayout
             android:id="@+id/translationModel"
             style="@style/Widget.Material3.TextInputLayout.OutlinedBox.ExposedDropdownMenu"

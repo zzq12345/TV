@@ -31,24 +31,36 @@
     </string-array>
     <string name="translation_subtitle_tab">Subtitles</string>
     <string name="translation_audio_tab">Audio</string>
-    <string name="translation_current_subtitles">Translate subtitles</string>
-    <string name="translation_current_audio">Translate audio track</string>
     <string name="translation_target_language">Translation language · %1$s</string>
-    <string name="translation_track_details">Subtitle track options</string>
     <string name="translation_active_source">%1$s · Translating</string>
     <string name="translation_active_progress">%1$s · Translating %2$d/%3$d</string>
     <string name="translation_stop">Stop translation</string>
     <string name="translation_showing_translated_track">Showing translated subtitles</string>
-    <string name="audio_translation_enable_service">Set up and enable an audio translation service.</string>
-    <string name="audio_translation_live_realtime_only">Live audio translation needs a realtime service (OpenAI, Doubao, Gemini, or a custom service). Prefetch-only services cannot translate live channels.</string>
+    <string name="audio_translation_enable_service">Turn on local speech translation in Player settings.</string>
+    <string name="audio_translation_live_realtime_only">Local speech translation needs the on-device recognition model. Download it in Player settings.</string>
     <string name="audio_translation_install_silero">Install Silero in Module management to use OpenAI audio prefetch.</string>
 
-    <string name="translation_current_speech">Translate speech (audio track)</string>
+    <string name="translation_current_speech">Local speech translation</string>
 
-    <string name="audio_translation_setup_service">Set up an audio translation service</string>
+    <string name="audio_translation_setup_service">Download the local recognition model</string>
 
-    <string name="translation_setup_service">Set up a subtitle translation service</string>
+    <string name="translation_setup_service">Download the local recognition model</string>
 
-    <string name="audio_translation_realtime_only">Speech translation needs a realtime service (OpenAI, Doubao, Gemini, or a custom service) with its API key. Prefetch-only services cannot be used in this build.</string>
+    <string name="audio_translation_realtime_only">Local speech translation needs the on-device recognition model. Download it in Player settings.</string>
+
+    <string name="translation_local_asr">Local recognition</string>
+    <string name="audio_translation_local_description">Recognizes Chinese and English speech on this device (no API key) and translates with free services. Download the model once (about 458 MB; about 58 MB kept) to use it.</string>
+    <string name="audio_translation_local_model_download">Download model</string>
+    <string name="audio_translation_local_model_cancel">Cancel download</string>
+    <string name="audio_translation_local_model_delete">Delete model</string>
+    <string name="audio_translation_local_model_downloading">Downloading model… %1$d%%</string>
+    <string name="audio_translation_local_model_installed">Model installed (%1$s). Local recognition is ready.</string>
+    <string name="audio_translation_local_model_download_failed">Model download failed. Check the connection and try again.</string>
+    <string name="audio_translation_local_model_missing">Download the local recognition model to translate speech without an API key.</string>
+    <string name="audio_translation_local_failed">Local recognition stopped. Check that the model is installed and try again.</string>
+
+    <string name="translation_local_speech_start">Turn on local speech translation</string>
+
+    <string name="translation_local_speech_disabled">Local speech translation is off. Turn it on to translate speech on this device, no subtitles needed.</string>
 
 </resources>

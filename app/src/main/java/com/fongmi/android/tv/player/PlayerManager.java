@@ -113,6 +113,11 @@ import java.util.function.BooleanSupplier;
 
 public class PlayerManager implements ParseCallback {
 
+    // Original subtitle translation is removed; only local
+    // sherpa-onnx speech translation remains. The legacy subtitle
+    // pipeline below is kept dormant behind this flag.
+    private static final boolean SUBTITLE_TRANSLATION_REMOVED = true;
+
     private final PlayerEffectManager effects;
     private final PlaybackPreparationTimeout startupTimeout = new PlaybackPreparationTimeout(Clock.DEFAULT);
     private final Callback callback;
@@ -710,6 +715,9 @@ public class PlayerManager implements ParseCallback {
     }
 
     private void startSubtitleTranslation(SubtitleTranslationScope scope, MediaItem.SubtitleConfiguration source, String language, String label, int role) {
+        // Subtitle translation was removed; only local speech
+        // translation remains. Keep the legacy pipeline dormant.
+        if (SUBTITLE_TRANSLATION_REMOVED) return;
         if (!isCurrentTranslationScope(scope) || !scope.sources().contains(source) || !canAddTranslatedSubtitle()) return;
         SubtitleTranslation.Source origin = new SubtitleTranslation.Source(source.uri, null);
         boolean started = subtitleTranslation.start(scope.item(), source, language, label, () -> isCurrentTranslationScope(scope), track -> publishTranslatedSubtitle(scope, origin, source, track, language, role));
@@ -721,6 +729,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     private void startEmbeddedSubtitleTranslation(SubtitleTranslationScope scope, SubtitleTranslationTrack track, @Nullable OcrRuntime.Model model, String language, String label, int role) {
+        if (SUBTITLE_TRANSLATION_REMOVED) return; // Subtitle translation removed; see above.
         SubtitleTranslation.EmbeddedSource embedded = track.embedded();
         if (embedded == null || !scope.tracks().contains(track) || !isCurrentTranslationTrack(scope, track) || !canAddTranslatedSubtitle()) return;
         if (embedded.isBitmap() != (model != null)) return;
@@ -932,9 +941,8 @@ public class PlayerManager implements ParseCallback {
     }
 
     private List<AudioTranslationService> getAudioTranslationServices(boolean canPrefetch, boolean canRealtime) {
-        List<AudioTranslationService> services = AudioTranslationSetting.getReadyServices(canPrefetch, canRealtime);
-        if (!canPrefetch || prefetchedAudioTranslation.isSpeechDetectorAvailable()) return services;
-        return services.stream().filter(service -> service != AudioTranslationService.OPENAI).toList();
+        // LOCAL only; see AudioTranslationSetting.getReadyServices.
+        return AudioTranslationSetting.getReadyServices(canPrefetch, canRealtime);
     }
 
     public List<Route> getAudioTranslationRoutes(AudioTranslationService first, String sourceLanguage, String targetLanguage) {
@@ -955,7 +963,7 @@ public class PlayerManager implements ParseCallback {
         audioEpisodeTranslation = null;
         AudioTranslationRun run = Objects.requireNonNull(audioTranslationRun);
         rememberAudioSourceLanguage(run.routes.get(run.routeIndex), source.track());
-        if (prefetchedAudioTranslation.isSpeechModuleMissing() && !isOpenAiPrefetchMissingSilero()) Notify.show(Notify.getMissingModuleMessage(RuntimeModule.SILERO));
+        if (run.routes.get(run.routeIndex).prefetch() && prefetchedAudioTranslation.isSpeechModuleMissing() && !isOpenAiPrefetchMissingSilero()) Notify.show(Notify.getMissingModuleMessage(RuntimeModule.SILERO));
         return true;
     }
 
@@ -1173,13 +1181,14 @@ public class PlayerManager implements ParseCallback {
 
     private void captureLiveTranslationCarry() {
         AudioTranslationRun run = audioTranslationRun;
-        boolean text = isLiveSubtitleTranslationRunning() && liveBitmapTranslation == null;
-        if (run == null && !text) return;
+        // Text (subtitle) translation carry-over was removed with
+        // subtitle translation; only local speech routes carry over.
+        if (run == null) return;
         LiveTranslationCarry carry = new LiveTranslationCarry();
         if (run != null) {
             List<Route> routes = new ArrayList<>();
             for (Route route : run.routes.subList(run.routeIndex, run.routes.size())) {
-                if (!route.service().supportsRealtime()) continue;
+                if (!route.service().isLocal()) continue;
                 if (routes.stream().anyMatch(existing -> existing.service() == route.service())) continue;
                 routes.add(new Route(route.service(), false, route.sourceLanguage()));
             }
@@ -1188,7 +1197,6 @@ public class PlayerManager implements ParseCallback {
                 carry.audioLanguage = run.language;
             }
         }
-        if (text) carry.textLanguage = liveSubtitleTranslation.getLanguage();
         if (!carry.isEmpty()) liveTranslationCarry = carry;
     }
 
@@ -1297,6 +1305,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     public boolean startLiveSubtitleTranslation(SubtitleTranslationScope scope, SubtitleTranslationTrack track, String language) {
+        if (SUBTITLE_TRANSLATION_REMOVED) return false; // Subtitle translation removed; local speech only.
         if (!track.live() || track.isLiveBitmap() || !scope.tracks().contains(track) || !isCurrentLiveTranslationTrack(scope, track)) return false;
         LiveTextTranslation source = new LiveTextTranslation(track.selection());
         boolean started = liveSubtitleTranslation.start(language, () -> isCurrentLiveTranslationTrack(scope, track), source::getText, source::remainingCueMs, source::currentDialogue, liveSubtitleOverlay::show, source::start, source::stop);
@@ -1308,6 +1317,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     public boolean startLiveBitmapSubtitleTranslation(SubtitleTranslationScope scope, SubtitleTranslationTrack track, OcrRuntime.Model model, String language) {
+        if (SUBTITLE_TRANSLATION_REMOVED) return false; // Subtitle translation removed; local speech only.
         if (!track.isLiveBitmap() || !scope.tracks().contains(track) || !isCurrentLiveTranslationTrack(scope, track)) return false;
         LiveBitmapTranslation source = new LiveBitmapTranslation(track, model);
         boolean started = liveSubtitleTranslation.start(language, () -> isCurrentTranslationTrack(scope, track), source::getText, source::show, source::start, source::stop);
@@ -1450,6 +1460,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     public boolean selectReusableSubtitle(SubtitleTranslationScope scope, SubtitleTranslationTarget target, String language) {
+        if (SUBTITLE_TRANSLATION_REMOVED) return false; // Translated-track reuse removed with subtitle translation.
         Track track = getReusableSubtitle(scope, target, language);
         if (track == null) return false;
         stopAudioSubtitleTranslation();

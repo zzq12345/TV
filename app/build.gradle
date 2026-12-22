@@ -110,7 +110,7 @@ androidComponents.onVariants(androidComponents.selector().withBuildType('release
 AbiApkPackaging.configure(project, SingleArtifact.APK.INSTANCE)
 
 dependencies {
-    implementation fileTree(dir: "libs", include: ["*.aar"])
+    implementation fileTree(dir: "libs", include: ["*.aar", "*.jar"])
     // Hybrid compat build: public media3 from Maven; missing private-variant
     // APIs are provided by shim sources under app/src/main/java/androidx.
     // mpv/danmaku/ffmpeg native AARs still come from app/libs (workflow).
@@ -154,6 +154,8 @@ dependencies {
     implementation libs.material
     implementation libs.materialdesigncolors
     implementation libs.jsoup
+    // tar.bz2 extraction for the on-device sherpa-onnx ASR model download.
+    implementation libs.commons.compress
     implementation libs.nanohttpd
     implementation libs.permissionx
     implementation libs.protobuf.javalite

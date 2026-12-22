@@ -35,7 +35,7 @@ import okhttp3.WebSocket;
 import okhttp3.WebSocketListener;
 import okio.ByteString;
 
-public final class RealtimeAudioTranslation {
+public final class RealtimeAudioTranslation implements RealtimeAudioSession {
 
     private static final String TAG = "SubtitleTranslation";
     private static final AtomicInteger NEXT_SESSION = new AtomicInteger();
@@ -131,12 +131,14 @@ public final class RealtimeAudioTranslation {
         return executor;
     }
 
+    @Override
     public void setPlaybackPositionUs(long positionUs) {
         if (playbackPositionUs == positionUs) return;
         playbackPositionUs = positionUs;
         requestPump();
     }
 
+    @Override
     public String getSubtitle() {
         long nowMs = SystemClock.elapsedRealtime();
         long endedAtMs = finishingAtMs;
@@ -145,19 +147,23 @@ public final class RealtimeAudioTranslation {
         return captions.getSubtitle(positionUs, nowMs, endedAtMs >= 0, isFinished());
     }
 
-    boolean hasPendingSubtitles() {
+    @Override
+    public boolean hasPendingSubtitles() {
         return captions.hasWaitingPages();
     }
 
-    void setSubtitleOffsetMs(long offsetMs) {
+    @Override
+    public void setSubtitleOffsetMs(long offsetMs) {
         captions.setOffsetMs(offsetMs);
     }
 
-    long getFirstTranslationAtNanos() {
+    @Override
+    public long getFirstTranslationAtNanos() {
         return firstTranslationAtNanos;
     }
 
-    String getCompletedTranslation() {
+    @Override
+    public String getCompletedTranslation() {
         return transcript == null ? "" : convertCaption(transcript.text());
     }
 
@@ -165,10 +171,12 @@ public final class RealtimeAudioTranslation {
         return convertToTraditional ? Trans.s2t(false, text) : text;
     }
 
-    boolean isReady() {
+    @Override
+    public boolean isReady() {
         return ready;
     }
 
+    @Override
     public void finish(long positionUs) {
         if (finishingAtMs >= 0) return;
         playbackPositionUs = positionUs;
@@ -176,15 +184,18 @@ public final class RealtimeAudioTranslation {
         requestPump();
     }
 
+    @Override
     public boolean isFinishing() {
         return finishingAtMs >= 0;
     }
 
+    @Override
     public boolean isFinished() {
         return isFinishOutcome(sessionState.get()) && !receivingCaption;
     }
 
-    boolean hasCompleted() {
+    @Override
+    public boolean hasCompleted() {
         return sessionState.get() == FINISHED;
     }
 
@@ -192,35 +203,43 @@ public final class RealtimeAudioTranslation {
         return state == FINISHED || state == FINISH_TIMED_OUT;
     }
 
+    @Override
     public int getError() {
         return Math.max(0, sessionState.get());
     }
 
-    boolean hasReceivedTranslation() {
+    @Override
+    public boolean hasReceivedTranslation() {
         return firstTranslationAtNanos != C.TIME_UNSET;
     }
 
-    boolean wasBlockedByRetryAfter() {
+    @Override
+    public boolean wasBlockedByRetryAfter() {
         return blockedByRetryAfter;
     }
 
-    long retryAfterMs() {
+    @Override
+    public long retryAfterMs() {
         return service.isCustom() ? TranslationRetryAfter.remainingMillis(protocol.request().url()) : 0;
     }
 
-    boolean hasPcmOverflow() {
+    @Override
+    public boolean hasPcmOverflow() {
         return pcmOverflow;
     }
 
-    boolean hasInputDiscontinuity() {
+    @Override
+    public boolean hasInputDiscontinuity() {
         return sessionState.get() == INPUT_DISCONTINUITY;
     }
 
+    @Override
     public void close() {
         close("close");
     }
 
-    void close(String reason) {
+    @Override
+    public void close(String reason) {
         int previous = sessionState.getAndSet(CLOSED);
         if (previous == CLOSED) return;
         if (previous == ACTIVE) Log.i(TAG, logPrefix() + " stage=cancelled reason=" + reason);

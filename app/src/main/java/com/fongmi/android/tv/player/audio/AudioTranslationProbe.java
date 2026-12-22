@@ -33,7 +33,7 @@ public final class AudioTranslationProbe {
     private final WebSocket.Factory socketFactory;
     private final TimedAudioTranslationProbe timed = new TimedAudioTranslationProbe();
     private volatile boolean cancelled;
-    @Nullable private volatile RealtimeAudioTranslation session;
+    @Nullable private volatile RealtimeAudioSession session;
 
     public AudioTranslationProbe(Resources resources) {
         this(resources, RealtimeAudioTranslation::openSocket);
@@ -86,7 +86,7 @@ public final class AudioTranslationProbe {
     private Result runRealtimeProbe(AudioTranslationService.Selection selection, byte[] sample, boolean completeSample) throws InterruptedException {
         TimedPcmBuffer buffer = new TimedPcmBuffer(this);
         long startNanos = System.nanoTime();
-        RealtimeAudioTranslation current = new RealtimeAudioTranslation(socketFactory, selection, buffer, SAMPLE_FORMAT, completeSample);
+        RealtimeAudioSession current = RealtimeAudioSession.open(socketFactory, selection, buffer, SAMPLE_FORMAT, completeSample);
         session = current;
         try {
             return awaitTranslation(current, buffer, sample, startNanos, completeSample);
@@ -96,7 +96,7 @@ public final class AudioTranslationProbe {
         }
     }
 
-    private Result awaitTranslation(RealtimeAudioTranslation current, TimedPcmBuffer buffer, byte[] sample, long startNanos, boolean completeSample) throws InterruptedException {
+    private Result awaitTranslation(RealtimeAudioSession current, TimedPcmBuffer buffer, byte[] sample, long startNanos, boolean completeSample) throws InterruptedException {
         long durationUs = sample.length / SAMPLE_FORMAT.bytesPerFrame * C.MICROS_PER_SECOND / SAMPLE_FORMAT.sampleRate;
         long readyNanos = startNanos;
         int queued = 0;
@@ -118,7 +118,7 @@ public final class AudioTranslationProbe {
     }
 
     @Nullable
-    private Result pollResult(RealtimeAudioTranslation current, long startNanos, boolean completeSample) {
+    private Result pollResult(RealtimeAudioSession current, long startNanos, boolean completeSample) {
         int error = current.getError();
         if (error != 0) return failed(testError(error));
         boolean finished = current.isFinished();
@@ -128,7 +128,7 @@ public final class AudioTranslationProbe {
         return finished ? completedResult(current, elapsedNanos) : null;
     }
 
-    private Result completedResult(RealtimeAudioTranslation current, long elapsedNanos) {
+    private Result completedResult(RealtimeAudioSession current, long elapsedNanos) {
         if (!current.hasCompleted()) return failed(R.string.audio_translation_test_failed);
         if (elapsedNanos == 0) return failed(R.string.audio_translation_test_no_result);
         String translation = current.getCompletedTranslation();
@@ -146,7 +146,7 @@ public final class AudioTranslationProbe {
     }
 
     private static int testError(int error) {
-        if (error == R.string.audio_translation_access) return error;
+        if (error == R.string.audio_translation_access || error == R.string.audio_translation_local_model_missing) return error;
         if (error == R.string.translation_custom_endpoint_unavailable || error == R.string.translation_custom_language_unsupported) return error;
         if (error == R.string.audio_translation_limit) return R.string.content_translation_rate_limited;
         return R.string.audio_translation_test_failed;
@@ -159,7 +159,7 @@ public final class AudioTranslationProbe {
     public void cancel() {
         cancelled = true;
         timed.cancel();
-        RealtimeAudioTranslation current = session;
+        RealtimeAudioSession current = session;
         if (current != null) current.close("probe_cancelled");
     }
 }

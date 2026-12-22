@@ -16,6 +16,9 @@ import java.util.MissingResourceException;
 
 public enum AudioTranslationService {
 
+    // On-device sherpa-onnx ASR + free text translation; the default
+    // route (see AudioTranslationSetting.getReadyServices).
+    LOCAL(R.string.translation_local_asr),
     OPENAI(R.string.translation_openai),
     DOUBAO(R.string.translation_doubao),
     CLOUDFLARE(R.string.translation_cloudflare),
@@ -37,6 +40,8 @@ public enum AudioTranslationService {
     }
 
     public boolean supportsPrefetch() {
+        // LOCAL is realtime-only: streaming recognition has no
+        // prefetchable timed windows.
         return this == OPENAI || this == CLOUDFLARE || this == GEMINI || this == CUSTOM;
     }
 
@@ -46,6 +51,10 @@ public enum AudioTranslationService {
 
     public boolean isCustom() {
         return this == CUSTOM;
+    }
+
+    public boolean isLocal() {
+        return this == LOCAL;
     }
 
     public boolean canTranslate(boolean canPrefetch, boolean canRealtime) {
@@ -126,6 +135,7 @@ public enum AudioTranslationService {
                 case GEMINI -> new GeminiAudioTranslation(key, targetLanguage);
                 case CUSTOM -> new CustomRealtimeAudioTranslation(account, key, sourceLanguage, targetLanguage);
                 case CLOUDFLARE -> throw new IllegalStateException("Service uses timed audio windows");
+                case LOCAL -> throw new IllegalStateException("Service runs on-device");
             };
         }
 

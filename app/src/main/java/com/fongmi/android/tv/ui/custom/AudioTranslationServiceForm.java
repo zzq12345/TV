@@ -11,6 +11,7 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ViewTranslationServiceBinding;
 import com.fongmi.android.tv.player.audio.AudioTranslationProbe;
 import com.fongmi.android.tv.player.audio.AudioTranslationService;
+import com.fongmi.android.tv.player.audio.SherpaModelManager;
 import com.fongmi.android.tv.setting.AudioTranslationSetting;
 import com.fongmi.android.tv.setting.AudioTranslationSetting.Credentials;
 import com.fongmi.android.tv.setting.AudioTranslationSetting.ServiceOption;
@@ -18,6 +19,9 @@ import com.fongmi.android.tv.setting.AudioTranslationSetting.ValidationError;
 import com.fongmi.android.tv.setting.CustomTranslationSetting.Mode;
 import com.fongmi.android.tv.utils.Util;
 import com.google.android.material.textfield.TextInputEditText;
+
+import java.io.IOException;
+import java.util.Locale;
 
 public final class AudioTranslationServiceForm {
 
@@ -30,6 +34,8 @@ public final class AudioTranslationServiceForm {
     @Nullable private TextView testAction;
     @Nullable private AudioTranslationProbe probe;
     private boolean modelErrorVisible;
+    private boolean closed;
+    private boolean downloading;
 
     public AudioTranslationServiceForm(ViewTranslationServiceBinding binding, AudioTranslationService service) {
         this.binding = binding;
@@ -42,6 +48,7 @@ public final class AudioTranslationServiceForm {
         bindEnabled();
         bindCredentials();
         bindEdits();
+        if (service.isLocal()) bindLocalModel();
     }
 
     private void bindEnabled() {
@@ -51,6 +58,7 @@ public final class AudioTranslationServiceForm {
     }
 
     private void bindCredentials() {
+        if (service.isLocal()) binding.translationCredentials.setVisibility(View.GONE);
         if (custom == null) binding.translationKey.setText(displayed.key());
         if (service == AudioTranslationService.CLOUDFLARE) bindCloudflareCredentials();
     }
@@ -77,6 +85,10 @@ public final class AudioTranslationServiceForm {
 
     public boolean save() {
         boolean enabled = binding.translationEnabled.isChecked();
+        if (service.isLocal()) {
+            if (enabled != initiallyEnabled) AudioTranslationSetting.putEnabled(service, enabled);
+            return true;
+        }
         if (custom != null) return custom.save(enabled);
         Credentials draft = readCredentials();
         if ((enabled || !draft.key().isEmpty()) && !validate(AudioTranslationSetting.resolveOption(service, draft), enabled)) return false;
@@ -87,6 +99,10 @@ public final class AudioTranslationServiceForm {
     }
 
     public void bindTestAction(TextView button) {
+        if (service.isLocal()) {
+            button.setVisibility(View.GONE);
+            return;
+        }
         testAction = button;
         button.setOnClickListener(this::onTest);
         updateTestAction();
@@ -138,8 +154,71 @@ public final class AudioTranslationServiceForm {
     }
 
     public void close() {
+        closed = true;
         clearTest();
         testAction = null;
+    }
+
+
+    private void bindLocalModel() {
+        binding.localModel.setVisibility(View.VISIBLE);
+        binding.localModelDownload.setOnClickListener(view -> onLocalModelAction());
+        binding.localModelDelete.setOnClickListener(view -> {
+            if (SherpaModelManager.delete()) refreshLocalModel();
+        });
+        refreshLocalModel();
+    }
+
+    private void onLocalModelAction() {
+        if (downloading) {
+            SherpaModelManager.cancelDownload();
+            return;
+        }
+        downloading = true;
+        refreshLocalModel();
+        new Thread(this::downloadLocalModel, "Sherpa model download").start();
+    }
+
+    private void downloadLocalModel() {
+        IOException failure = null;
+        try {
+            SherpaModelManager.download((downloaded, total) -> App.post(() -> showLocalProgress(downloaded, total)));
+        } catch (IOException e) {
+            failure = e;
+        }
+        IOException result = failure;
+        App.post(() -> {
+            downloading = false;
+            if (closed) return;
+            refreshLocalModel();
+            if (result != null && !SherpaModelManager.isInstalled()) {
+                showFeedback(binding.getRoot().getContext().getString(R.string.audio_translation_local_model_download_failed), true);
+            }
+        });
+    }
+
+    private void showLocalProgress(long downloaded, long total) {
+        if (closed || !downloading) return;
+        int percent = total > 0 ? (int) Math.min(100, downloaded * 100 / total) : 0;
+        binding.localModelProgress.setVisibility(View.VISIBLE);
+        binding.localModelProgress.setProgress(percent);
+        binding.localModelStatus.setText(binding.getRoot().getContext().getString(R.string.audio_translation_local_model_downloading, percent));
+    }
+
+    private void refreshLocalModel() {
+        boolean installed = SherpaModelManager.isInstalled();
+        Context context = binding.getRoot().getContext();
+        if (!downloading) binding.localModelProgress.setVisibility(View.GONE);
+        binding.localModelStatus.setText(installed
+                ? context.getString(R.string.audio_translation_local_model_installed, formatMegabytes(SherpaModelManager.installedBytes()))
+                : context.getString(R.string.audio_translation_local_description));
+        binding.localModelDownload.setText(downloading ? R.string.audio_translation_local_model_cancel : R.string.audio_translation_local_model_download);
+        binding.localModelDownload.setVisibility(installed && !downloading ? View.GONE : View.VISIBLE);
+        binding.localModelDelete.setVisibility(installed && !downloading ? View.VISIBLE : View.GONE);
+    }
+
+    private static String formatMegabytes(long bytes) {
+        return String.format(Locale.getDefault(), "%.0f MB", bytes / 1_000_000.0);
     }
 
     private boolean validate(ServiceOption option, boolean checkModel) {

@@ -60,3 +60,8 @@
 -keep class androidx.media3.decoder.mpegh.MpeghAudioRenderer { <init>(...); }
 -keep class androidx.media3.exoplayer.hls.HlsMediaSource { *; }
 -keep class androidx.media3.exoplayer.hls.playlist.HlsPlaylistParser { *; }
+
+# sherpa-onnx local ASR: JNI entry points and config fields are
+# accessed from native code by name; R8 must not rename or shrink them.
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**

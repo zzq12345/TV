@@ -11,6 +11,7 @@ import com.fongmi.android.tv.bean.Service;
 import com.fongmi.android.tv.bean.Service.Group;
 import com.fongmi.android.tv.bean.Service.Provider;
 import com.fongmi.android.tv.player.audio.AudioTranslationService;
+import com.fongmi.android.tv.player.audio.SherpaModelManager;
 import com.fongmi.android.tv.player.track.LangUtil;
 import com.fongmi.android.tv.setting.CustomTranslationSetting.Mode;
 import com.fongmi.android.tv.setting.SubtitleTranslationSetting.Config;
@@ -48,6 +49,9 @@ public final class AudioTranslationSetting {
     public record ServiceOption(AudioTranslationService service, Credentials credentials, boolean enabled, String model) {
 
         public boolean isReady() {
+            // LOCAL needs no credentials, but the on-device model must
+            // be downloaded before it can recognize anything.
+            if (service.isLocal()) return enabled && SherpaModelManager.isInstalled();
             return enabled && validate() == null;
         }
 
@@ -57,6 +61,7 @@ public final class AudioTranslationSetting {
 
         @Nullable
         public ValidationError validate() {
+            if (service.isLocal()) return null;
             if (service == AudioTranslationService.CLOUDFLARE) return validateCloudflare();
             if (service.isCustom()) return validateCustom();
             if (credentials.key().isEmpty() || !credentials.key().chars().allMatch(value -> value > 32 && value < 127)) return ValidationError.KEY;
@@ -95,8 +100,15 @@ public final class AudioTranslationSetting {
     }
 
     public static List<AudioTranslationService> getReadyServices(boolean canPrefetch, boolean canRealtime) {
-        if (!canPrefetch && !canRealtime) return List.of();
-        return options().filter(option -> option.canTranslate(canPrefetch, canRealtime)).map(ServiceOption::service).toList();
+        // Local sherpa-onnx speech translation is the only route.
+        // The cloud subtitle/audio translation services were removed
+        // from the UI and must never enter routing again, even if
+        // old keys or enabled flags are still stored; their code is
+        // kept only as unused legacy. LOCAL is realtime-only, so a
+        // prefetch-only context cannot use it either.
+        if (!canRealtime) return List.of();
+        ServiceOption local = getOption(AudioTranslationService.LOCAL);
+        return local.isReady() ? List.of(AudioTranslationService.LOCAL) : List.of();
     }
 
     private static boolean isEnabled(SharedPreferences values, AudioTranslationService service, boolean defaultEnabled) {
@@ -137,6 +149,7 @@ public final class AudioTranslationSetting {
     }
 
     private static ServiceOption resolveOption(SharedPreferences values, AudioTranslationService service, CustomTranslationSetting custom, @Nullable Credentials draft) {
+        if (service.isLocal()) return new ServiceOption(service, new Credentials("", ""), isEnabled(values, service, true), "");
         if (service.isCustom()) return resolveCustomOption(custom, draft);
         Service config = custom.service();
         Provider provider = config.getAudioTranslation().getProvider(service.name());
@@ -205,6 +218,9 @@ public final class AudioTranslationSetting {
 
     @Nullable
     public static AudioTranslationService.Selection select(AudioTranslationService service, String sourceLanguage) {
+        // Belt and braces for stale carry-over routes: only LOCAL
+        // may ever be selected for playback.
+        if (!service.isLocal()) return null;
         ServiceOption option = getOption(service);
         return option.isReady() ? option.selection(sourceLanguage) : null;
     }
@@ -214,6 +230,7 @@ public final class AudioTranslationSetting {
     }
 
     public static Credentials getLocalCredentials(AudioTranslationService service) {
+        if (service.isLocal()) return new Credentials("", "");
         if (service.isCustom()) return credentialsOf(CustomTranslationSetting.current().connection(Mode.AUDIO));
         if (service == AudioTranslationService.CLOUDFLARE) {
             Config local = SubtitleTranslationSetting.getLocalConfig(SubtitleTranslationSetting.Service.CLOUDFLARE);
@@ -238,6 +255,7 @@ public final class AudioTranslationSetting {
     }
 
     public static void putCredentials(AudioTranslationService service, Credentials credentials) {
+        if (service.isLocal()) return;
         if (service.isCustom()) {
             CustomTranslationSetting custom = CustomTranslationSetting.current();
             custom.save(Mode.AUDIO, CustomTranslationSetting.config(credentials.account(), credentials.key()), custom.isEnabled(Mode.AUDIO));
@@ -251,6 +269,7 @@ public final class AudioTranslationSetting {
     }
 
     public static Config prefetchConfig(AudioTranslationService.Selection selection) {
+        if (selection.service().isLocal()) throw new IllegalStateException("Local recognition has no prefetch config");
         if (selection.service() == AudioTranslationService.CUSTOM) return CustomTranslationSetting.config(selection.account(), selection.key());
         if (selection.service() == AudioTranslationService.CLOUDFLARE) return cloudflareConfig(selection.account(), selection.key(), selection.model());
         if (selection.service() == AudioTranslationService.GEMINI) return new Config(SubtitleTranslationSetting.Service.GEMINI, "", selection.key(), selection.model());

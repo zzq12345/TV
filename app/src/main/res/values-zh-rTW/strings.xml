@@ -694,16 +694,15 @@
     <string name="dialog_min_choices">請選擇至少 %1$d 個選項</string>
     <string name="dialog_max_choices">請選擇最多 %1$d 個選項</string>
 
-    <string name="content_translate">翻譯</string>
-    <string name="subtitle_translation_title">字幕翻譯</string>
-    <string name="audio_translation_title">音軌翻譯</string>
+    <string name="content_translate">本地語音翻譯</string>
+    <string name="audio_translation_title">本地語音翻譯</string>
     <string name="audio_translation_offset">譯文字幕偏移</string>
-    <string name="audio_translation_start_failed">無法開始音軌翻譯，請檢查服務設定。</string>
+    <string name="audio_translation_start_failed">無法開啟本地語音翻譯，請確認模型已下載。</string>
     <string name="audio_translation_language_failed">無法變更翻譯語言。</string>
     <string name="content_translation_language">翻譯語言</string>
     <string name="content_translation_check_settings">請檢查翻譯服務設定。</string>
     <string name="translation_doubao">豆包</string>
-    <string name="translation_service">翻譯服務</string>
+    <string name="translation_service">本地語音翻譯</string>
     <string name="translation_api_key">API 金鑰</string>
     <string name="translation_custom_service">自訂服務</string>
     <string name="translation_base_url">服務網址</string>
@@ -714,7 +713,7 @@
     <string name="translation_custom_config_changed">播放配置已變更，請重新開啟服務設定。</string>
     <string name="translation_model">模型</string>
     <string name="translation_custom_model">自訂模型 ID</string>
-    <string name="translation_enable">啟用此服務</string>
+    <string name="translation_enable">使用本地語音翻譯</string>
     <string name="translation_disabled">未啟用</string>
     <string name="translation_enabled">已啟用</string>
     <string name="translation_needs_setup">需要設定</string>
@@ -726,7 +725,7 @@
     <string name="translation_save">儲存</string>
     <string name="translation_stop_test">停止檢測</string>
     <string name="translation_test_result">%1$s\n%2$s</string>
-    <string name="translation_no_service">請在播放器設定中設定並啟用翻譯服務。</string>
+    <string name="translation_no_service">請在播放器設定下載本地辨識模型。</string>
     <string name="translation_invalid_key">請輸入有效的 API 金鑰。</string>
     <string name="translation_invalid_model">請輸入有效的模型名稱。</string>
     <string name="chatgpt_sign_in">登入</string>

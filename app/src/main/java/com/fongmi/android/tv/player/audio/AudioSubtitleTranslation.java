@@ -47,7 +47,7 @@ public final class AudioSubtitleTranslation implements Player.Listener {
     @Nullable private TrackSelectionOverride selectedAudio;
     @Nullable private Object selectedAudioPeriod;
     @Nullable private MediaItem sourceItem;
-    @Nullable private RealtimeAudioTranslation session;
+    @Nullable private RealtimeAudioSession session;
     @Nullable private AudioPcmSource.Stream sessionStream;
     private long subtitleOffsetMs;
     private long retryAtMs;
@@ -296,7 +296,7 @@ public final class AudioSubtitleTranslation implements Player.Listener {
     }
 
     private boolean handleSessionFailure() {
-        RealtimeAudioTranslation current = Objects.requireNonNull(session);
+        RealtimeAudioSession current = Objects.requireNonNull(session);
         int error = current.getError();
         recordSessionSuccess(current);
         if (error == 0) return false;
@@ -316,10 +316,10 @@ public final class AudioSubtitleTranslation implements Player.Listener {
     }
 
     private static boolean isConfigurationFailure(int error) {
-        return error == R.string.audio_translation_access || error == R.string.translation_custom_endpoint_unavailable || error == R.string.translation_custom_language_unsupported;
+        return error == R.string.audio_translation_access || error == R.string.translation_custom_endpoint_unavailable || error == R.string.translation_custom_language_unsupported || error == R.string.audio_translation_local_model_missing;
     }
 
-    private void recordSessionSuccess(RealtimeAudioTranslation current) {
+    private void recordSessionSuccess(RealtimeAudioSession current) {
         if (sessionSucceeded || !current.hasReceivedTranslation()) return;
         sessionSucceeded = true;
         failures.reset();
@@ -359,7 +359,7 @@ public final class AudioSubtitleTranslation implements Player.Listener {
             String language = current.service().trackLanguage(AudioTranslationService.selectedAudioLanguage(player.getCurrentTracks()));
             current = current.withSourceLanguage(language);
         }
-        session = new RealtimeAudioTranslation(factory, current, queue, stream.format());
+        session = RealtimeAudioSession.open(factory, current, queue, stream.format(), false);
         session.setSubtitleOffsetMs(subtitleOffsetMs);
         sessionStream = stream;
         return true;

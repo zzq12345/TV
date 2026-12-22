@@ -30,24 +30,36 @@
     </string-array>
     <string name="translation_subtitle_tab">字幕</string>
     <string name="translation_audio_tab">音訊</string>
-    <string name="translation_current_subtitles">翻譯字幕</string>
-    <string name="translation_current_audio">翻譯音軌</string>
     <string name="translation_target_language">翻譯語言 · %1$s</string>
-    <string name="translation_track_details">字幕軌選項</string>
     <string name="translation_active_source">%1$s · 翻譯中</string>
     <string name="translation_active_progress">%1$s · 翻譯中 %2$d/%3$d</string>
     <string name="translation_stop">停止翻譯</string>
     <string name="translation_showing_translated_track">正在顯示譯文字幕</string>
-    <string name="audio_translation_enable_service">請先設定並啟用音軌翻譯服務。</string>
-    <string name="audio_translation_live_realtime_only">直播音軌翻譯需要即時服務（OpenAI、豆包、Gemini 或自訂服務），僅支援預取的服務無法翻譯直播頻道。</string>
+    <string name="audio_translation_enable_service">請在播放器設定開啟本地語音翻譯。</string>
+    <string name="audio_translation_live_realtime_only">本地語音翻譯需要裝置上的辨識模型，請在播放器設定下載。</string>
     <string name="audio_translation_install_silero">請至模組管理安裝 Silero，以使用 OpenAI 音軌預取。</string>
 
-    <string name="translation_current_speech">翻譯語音（音軌）</string>
+    <string name="translation_current_speech">本地語音翻譯</string>
 
-    <string name="audio_translation_setup_service">設定音軌翻譯服務</string>
+    <string name="audio_translation_setup_service">下載本地辨識模型</string>
 
-    <string name="translation_setup_service">設定字幕翻譯服務</string>
+    <string name="translation_setup_service">下載本地辨識模型</string>
 
-    <string name="audio_translation_realtime_only">語音翻譯需要即時服務（OpenAI、豆包、Gemini 或自訂服務）並填入其 API 金鑰；此版本無法使用僅支援預取的服務。</string>
+    <string name="audio_translation_realtime_only">本地語音翻譯需要裝置上的辨識模型，請在播放器設定下載。</string>
+
+    <string name="translation_local_asr">本地辨識</string>
+    <string name="audio_translation_local_description">在本機辨識中文與英文語音（免 API 金鑰），並以免費服務翻譯。首次使用需下載模型（約 458 MB，保留約 58 MB）。</string>
+    <string name="audio_translation_local_model_download">下載模型</string>
+    <string name="audio_translation_local_model_cancel">取消下載</string>
+    <string name="audio_translation_local_model_delete">刪除模型</string>
+    <string name="audio_translation_local_model_downloading">正在下載模型… %1$d%%</string>
+    <string name="audio_translation_local_model_installed">模型已安裝（%1$s），本地辨識可直接使用。</string>
+    <string name="audio_translation_local_model_download_failed">模型下載失敗，請檢查連線後再試。</string>
+    <string name="audio_translation_local_model_missing">下載本地辨識模型即可免 API 金鑰翻譯語音。</string>
+    <string name="audio_translation_local_failed">本地辨識已停止，請確認模型已安裝後再試。</string>
+
+    <string name="translation_local_speech_start">開啟本地語音翻譯</string>
+
+    <string name="translation_local_speech_disabled">本地語音翻譯目前關閉；開啟後直接辨識語音翻譯，不需要字幕。</string>
 
 </resources>

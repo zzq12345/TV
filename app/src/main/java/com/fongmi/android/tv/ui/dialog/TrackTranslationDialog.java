@@ -16,57 +16,53 @@ import androidx.fragment.app.FragmentManager;
 import androidx.lifecycle.DefaultLifecycleObserver;
 import androidx.lifecycle.LifecycleOwner;
 import androidx.media3.common.C;
-import androidx.media3.common.MediaItem;
-import androidx.media3.common.MimeTypes;
-import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
-import androidx.viewbinding.ViewBinding;
 import androidx.media3.common.util.TrackSelectionUtil;
+import androidx.viewbinding.ViewBinding;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.DialogSubtitleTranslationBinding;
 import com.fongmi.android.tv.databinding.ViewSettingSliderBinding;
 import com.fongmi.android.tv.player.PlayerManager;
-import com.fongmi.android.tv.player.PlayerManager.SubtitleTranslationScope;
-import com.fongmi.android.tv.player.PlayerManager.SubtitleTranslationTarget;
-import com.fongmi.android.tv.player.PlayerManager.SubtitleTranslationTrack;
 import com.fongmi.android.tv.player.audio.AudioTranslationService;
 import com.fongmi.android.tv.player.audio.AudioTranslationService.Route;
-import com.fongmi.android.tv.player.subtitle.SubtitleTranslation;
+import com.fongmi.android.tv.player.audio.SherpaModelManager;
 import com.fongmi.android.tv.setting.AudioTranslationSetting;
-import com.fongmi.android.tv.setting.SubtitleTranslationSetting;
-import com.fongmi.android.tv.setting.SubtitleTranslationSetting.Service;
 import com.fongmi.android.tv.ui.activity.PlaybackActivity;
 import com.fongmi.android.tv.ui.activity.TranslationServicesActivity;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.SliderUtil;
 import com.fongmi.android.tv.utils.SubtitleOffsetUtil;
 import com.fongmi.android.tv.utils.Util;
-import com.github.catvod.runtime.OcrRuntime;
-import com.github.catvod.utils.RuntimeModule;
 
-import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.function.BiConsumer;
-import java.util.function.Consumer;
 
+/**
+ * Local speech translation only.
+ *
+ * <p>The original cloud subtitle translation and cloud audio-track
+ * translation were removed. This dialog is just the on/off switch
+ * (plus target language) for on-device sherpa-onnx recognition, so
+ * it works with no subtitle track at all; when the recognition
+ * model is not downloaded yet it guides the user to the download
+ * in settings. Choosing a subtitle track itself is unaffected and
+ * stays in {@link TrackDialog}.
+ */
 public final class TrackTranslationDialog {
 
     private static final String TAG = "TrackTranslationDialog";
     private static final int DEFAULT_FOCUS = -1;
     private static final long STATUS_UPDATE_MS = 350;
     private static final float AUDIO_OFFSET_STEP_MS = 100;
-    private static final List<String> DOUBAO_MANDARIN_VARIANTS = List.of("lany", "shaanxi", "jilu", "jlua", "sc");
 
     private final PlaybackActivity activity;
     private final PlayerManager player;
-    private boolean audioTrack;
     private final long playbackAttempt;
     @Nullable private final String playbackId;
     private final Deque<Step> history = new ArrayDeque<>();
@@ -83,190 +79,79 @@ public final class TrackTranslationDialog {
     private Step step;
     private PlaybackState playbackState;
 
-    private TrackTranslationDialog(PlaybackActivity activity, PlayerManager player, @C.TrackType int type) {
+    private TrackTranslationDialog(PlaybackActivity activity, PlayerManager player) {
         this.activity = activity;
         this.player = player;
-        // Opened from the subtitle button with no subtitle track to
-        // translate: go straight to speech (audio-track) translation,
-        // which needs no subtitles at all.
-        this.audioTrack = opensAudioTranslation(player, type);
         this.playbackAttempt = player.getPlaybackAttempt();
         this.playbackId = player.getPlaybackId();
     }
 
     static boolean canShow(PlayerManager player, @C.TrackType int type) {
         if (player.isReleased()) return false;
-        return switch (type) {
-            case C.TRACK_TYPE_AUDIO -> canShowAudio(player);
-            // The subtitle entry also offers speech translation, so it
-            // stays available for videos/channels without subtitles.
-            case C.TRACK_TYPE_TEXT -> hasTextTranslation(player) || canShowAudio(player);
-            default -> false;
-        };
-    }
-
-    private static boolean canShowAudio(PlayerManager player) {
+        // Both the audio-track and the subtitle-track entries open
+        // local speech translation; no subtitle track is required.
+        if (type != C.TRACK_TYPE_AUDIO && type != C.TRACK_TYPE_TEXT) return false;
         return player.haveTrack(C.TRACK_TYPE_AUDIO) || player.isAudioSubtitleTranslationEnabled();
-    }
-
-    private static boolean hasTextTranslation(PlayerManager player) {
-        return player.hasActiveTextSubtitleTranslation() || player.getSubtitleTranslationScope() != null;
-    }
-
-    /** Whether the translation entry for this track type opens speech translation. */
-    static boolean opensAudioTranslation(PlayerManager player, @C.TrackType int type) {
-        if (type == C.TRACK_TYPE_AUDIO) return true;
-        return type == C.TRACK_TYPE_TEXT && !hasTextTranslation(player) && canShowAudio(player);
     }
 
     static boolean show(PlaybackActivity activity, PlayerManager player, @C.TrackType int type) {
         if (!canShow(player, type)) return false;
-        TrackTranslationDialog picker = new TrackTranslationDialog(activity, player, type);
+        TrackTranslationDialog picker = new TrackTranslationDialog(activity, player);
         picker.playbackState = picker.readPlaybackState();
         picker.open(picker.rootPage(picker.playbackState));
         return picker.sheet != null;
     }
 
-    private static boolean hasSubtitleService() {
-        return SubtitleTranslationSetting.getPreferredConfig() != null;
+    private void openLocalTranslationSettings() {
+        if (sheet != null) sheet.dismiss();
+        TranslationServicesActivity.start(activity, true);
     }
 
     private Page rootPage(PlaybackState state) {
-        return audioTrack ? audioPage(state) : subtitlePage(state);
-    }
-
-    private void switchToAudio() {
-        audioTrack = true;
-        history.clear();
-        renderRoot(R.id.translationCurrentAudio);
-    }
-
-    private void openTranslationServices(boolean audio) {
-        if (sheet != null) sheet.dismiss();
-        TranslationServicesActivity.start(activity, audio);
-    }
-
-    private static boolean isServiceSetupHelp(@StringRes int help) {
-        return help == R.string.audio_translation_enable_service
-                || help == R.string.audio_translation_live_realtime_only
-                || help == R.string.audio_translation_realtime_only;
-    }
-
-    private Page subtitlePage(PlaybackState state) {
-        SubtitleTranslationScope scope = player.getSubtitleTranslationScope();
-        boolean translateSubtitles = hasSubtitleService();
-        SubtitleTranslationTarget target = scope == null ? null : scope.getTarget();
-        boolean canStart = canStartSubtitles(state, scope, target, translateSubtitles);
         List<Choice> choices = new ArrayList<>();
-        if (canStart) choices.add(new Choice(R.id.translationCurrentSubtitles, activity.getString(R.string.translation_current_subtitles), this::startQuickSubtitles));
-        if (canShowAudio(player) && !player.isAudioSubtitleTranslationEnabled()) choices.add(new Choice(R.id.translationCurrentAudio, activity.getString(R.string.translation_current_speech), this::switchToAudio));
-        if (!translateSubtitles && scope != null) choices.add(new Choice(R.id.translationSetupService, activity.getString(R.string.translation_setup_service), () -> openTranslationServices(false)));
-        if (state.liveSubtitles() || canStart) addTargetLanguage(choices, R.id.translationLanguage, subtitleTargetLanguage(), this::onSubtitleTargetLanguage);
-        if (scope != null) addTrackOptions(choices, trackOptions(scope, target, translateSubtitles));
-        int help = choices.isEmpty() && scope != null && !translateSubtitles ? R.string.translation_no_service : 0;
-        return new Page(R.string.subtitle_translation_title, choices, help);
+        if (!state.translating()) {
+            if (!SherpaModelManager.isInstalled()) {
+                choices.add(new Choice(R.id.translationSetupService, activity.getString(R.string.audio_translation_local_model_download), this::openLocalTranslationSettings));
+            } else if (state.service() != null || !state.enabled()) {
+                choices.add(new Choice(R.id.translationCurrentAudio, activity.getString(R.string.translation_local_speech_start), this::startLocalSpeech));
+            }
+        }
+        choices.add(new Choice(R.id.translationAudioTargetLanguage, activity.getString(R.string.translation_target_language, languageName(audioTargetLanguage())), this::onAudioTargetLanguage));
+        return new Page(R.string.audio_translation_title, choices, state.help());
     }
 
-    private boolean canStartSubtitles(PlaybackState state, @Nullable SubtitleTranslationScope scope, @Nullable SubtitleTranslationTarget target, boolean translateSubtitles) {
-        if (scope == null || state.liveSubtitles() || state.translatingFile() || state.translatedTrackSelected()) return false;
-        if (translateSubtitles && (target != null || !scope.sources().isEmpty())) return true;
-        return target != null && player.canReuseSubtitle(scope, target, subtitleTargetLanguage());
-    }
-
-    private Page audioPage(PlaybackState state) {
-        List<Choice> choices = new ArrayList<>();
-        AudioTranslationService service = state.audioService();
-        if (service != null && !state.translatingAudio()) choices.add(new Choice(R.id.translationCurrentAudio, activity.getString(R.string.translation_current_speech), this::startCurrentAudio));
-        if (service == null && !state.translatingAudio() && isServiceSetupHelp(state.audioHelp())) choices.add(new Choice(R.id.translationSetupService, activity.getString(R.string.audio_translation_setup_service), () -> openTranslationServices(true)));
-        if (service != null || state.translatingAudio()) addTargetLanguage(choices, R.id.translationAudioTargetLanguage, audioTargetLanguage(), this::onAudioTargetLanguage);
-        addAudioSourceLanguage(choices, service);
-        return new Page(R.string.audio_translation_title, choices, state.audioHelp());
-    }
-
-    private void addTargetLanguage(List<Choice> choices, @IdRes int id, String language, Runnable action) {
-        choices.add(new Choice(id, activity.getString(R.string.translation_target_language, languageName(language)), action));
-    }
-
-    private Page trackOptions(SubtitleTranslationScope scope, @Nullable SubtitleTranslationTarget target, boolean translateSubtitles) {
-        List<Choice> tracks = new ArrayList<>();
-        if (translateSubtitles) addSubtitleSources(tracks, scope, target == null ? null : target.track());
-        if (!scope.translated().isEmpty()) tracks.add(new Choice(activity.getString(R.string.content_translation_export), () -> chooseExport(scope.translated())));
-        return new Page(R.string.translation_track_details, tracks);
-    }
-
-    private void addTrackOptions(List<Choice> choices, Page details) {
-        if (!details.choices().isEmpty()) choices.add(new Choice(R.id.translationTrackOptions, activity.getString(details.title()), () -> open(details)));
-    }
-
-    private void addAudioSourceLanguage(List<Choice> choices, @Nullable AudioTranslationService service) {
-        if (service == null || service.sourceLanguages().isEmpty()) return;
-        choices.add(new Choice(R.id.translationAudioLanguage, activity.getString(R.string.audio_translation_language), () -> chooseAudioLanguage(service, getSelectedAudioTrack())));
-    }
-
-    private String subtitleTargetLanguage() {
-        String language = player.getLiveSubtitleTranslationLanguage();
-        return language == null ? SubtitleTranslationSetting.getTargetLanguage() : language;
-    }
-
-    private void startQuickSubtitles() {
+    private void startLocalSpeech() {
         if (!isCurrentPlayback()) return;
-        SubtitleTranslationScope current = player.getSubtitleTranslationScope();
-        if (current == null) return;
-        SubtitleTranslationTarget target = current.getTarget();
-        String language = SubtitleTranslationSetting.getTargetLanguage();
-        if (target != null && player.selectReusableSubtitle(current, target, language)) {
+        if (player.isAudioSubtitleTranslationEnabled()) {
             sheet.dismiss();
             return;
         }
-        if (!hasSubtitleService()) return;
-        if (target == null) {
-            Page details = trackOptions(current, null, true);
-            if (!details.choices().isEmpty()) open(details);
+        if (!SherpaModelManager.isInstalled()) {
+            openLocalTranslationSettings();
             return;
         }
-        translateQuickTarget(current, target, language);
-    }
-
-    private void translateQuickTarget(SubtitleTranslationScope current, SubtitleTranslationTarget target, String language) {
-        SubtitleTranslationTrack track = target.track();
-        if (track != null && track.isBitmap()) {
-            String label = bitmapLabel(track);
-            chooseOcrModel(model -> startQuickWholeTranslation(current, target, model, language, label));
-        } else if (track != null && track.live()) {
-            startLiveTranslation(current, track, language);
-        } else {
-            String label = target.source() == null ? embeddedLabel(track) : sourceName(target.source(), 0);
-            startQuickWholeTranslation(current, target, null, language, label);
+        // Turning it on here is the opt-in; it also re-enables the
+        // local route if it was switched off in settings.
+        AudioTranslationSetting.putEnabled(AudioTranslationService.LOCAL, true);
+        AudioTranslationService service = player.getPreferredAudioTranslationService();
+        TrackSelectionOverride track = getSelectedAudioTrack();
+        if (service == null || !service.isLocal() || track == null) {
+            renderRoot(View.NO_ID);
+            return;
         }
-    }
-
-    private void startQuickWholeTranslation(SubtitleTranslationScope scope, SubtitleTranslationTarget target, @Nullable OcrRuntime.Model model, String language, String source) {
-        startFileTranslation(source, language, (code, title) -> player.startWholeSubtitleTranslation(scope, target, model, code, title));
-    }
-
-    private void onSubtitleTargetLanguage() {
-        chooseSubtitleLanguage(subtitleTargetLanguage(), this::setSubtitleTargetLanguage);
+        String target = audioTargetLanguage();
+        List<Route> routes = player.getAudioTranslationRoutes(service, "", target);
+        if (player.startAudioTranslation(routes, target)) sheet.dismiss();
+        else Notify.show(R.string.audio_translation_start_failed);
     }
 
     private void onAudioTargetLanguage() {
-        chooseTargetLanguage(AudioTranslationService.TARGET_LANGUAGES, audioTargetLanguage(), this::setAudioTargetLanguage);
-    }
-
-    private void chooseSubtitleLanguage(String selected, Consumer<String> selection) {
-        chooseTargetLanguage(SubtitleTranslationSetting.TARGET_LANGUAGES, selected, selection);
-    }
-
-    private void chooseTargetLanguage(List<String> languages, String selected, Consumer<String> selection) {
         List<Choice> choices = new ArrayList<>();
-        for (String code : languages) choices.add(new Choice(languageName(code), () -> selection.accept(code), View.NO_ID, code.equals(selected)));
+        String selected = audioTargetLanguage();
+        for (String code : AudioTranslationService.TARGET_LANGUAGES) {
+            choices.add(new Choice(languageName(code), () -> setAudioTargetLanguage(code), View.NO_ID, code.equals(selected)));
+        }
         open(new Page(R.string.content_translation_language, choices));
-    }
-
-    private void setSubtitleTargetLanguage(String language) {
-        if (!isCurrentPlayback()) return;
-        if (player.isLiveSubtitleTranslationRunning() && !player.setLiveSubtitleTranslationLanguage(language)) return;
-        SubtitleTranslationSetting.putTargetLanguage(language);
-        goBack();
     }
 
     private String audioTargetLanguage() {
@@ -284,161 +169,6 @@ public final class TrackTranslationDialog {
         goBack();
     }
 
-    private void addSubtitleSources(List<Choice> choices, SubtitleTranslationScope scope, @Nullable SubtitleTranslationTrack quickTrack) {
-        for (MediaItem.SubtitleConfiguration source : scope.sources()) addExternalSubtitleChoice(choices, scope, source);
-        for (SubtitleTranslationTrack track : scope.tracks()) addTrackChoices(choices, scope, track, track != quickTrack);
-    }
-
-    private void addExternalSubtitleChoice(List<Choice> choices, SubtitleTranslationScope scope, MediaItem.SubtitleConfiguration source) {
-        String label = sourceName(source, choices.size());
-        String action = activity.getString(R.string.content_translation_external, label);
-        choices.add(new Choice(action, () -> chooseLanguages(label, (language, title) -> player.startSubtitleTranslation(scope, source, language, title))));
-    }
-
-    private void startCurrentAudio() {
-        if (!isCurrentPlayback()) return;
-        if (player.isAudioSubtitleTranslationEnabled()) {
-            sheet.dismiss();
-            return;
-        }
-        AudioTranslationService service = player.getPreferredAudioTranslationService();
-        TrackSelectionOverride track = getSelectedAudioTrack();
-        if (service == null || track == null) {
-            renderRoot(View.NO_ID);
-            return;
-        }
-        startAudioTranslation(service, player.getRememberedAudioTranslationLanguage(service), track);
-    }
-
-    private void chooseAudioLanguage(AudioTranslationService service, @Nullable TrackSelectionOverride track) {
-        if (track == null) return;
-        List<Choice> choices = new ArrayList<>();
-        String trackLanguage = player.getAudioTranslationTrackLanguage(service);
-        for (String language : service.sourceLanguages()) choices.add(new Choice(audioSourceLanguageLabel(language, trackLanguage), () -> startAudioTranslation(service, language, track)));
-        open(new Page(R.string.audio_translation_language, choices));
-    }
-
-    private String audioSourceLanguageLabel(String language, String trackLanguage) {
-        String name = doubaoLanguageName(language);
-        return language.equals(trackLanguage) ? activity.getString(R.string.audio_translation_track_language, name) : name;
-    }
-
-    private String doubaoLanguageName(String language) {
-        int variant = DOUBAO_MANDARIN_VARIANTS.indexOf(language);
-        if (variant >= 0) return activity.getResources().getStringArray(R.array.audio_translation_mandarin_variants)[variant];
-        return switch (language) {
-            case "auto" -> activity.getString(R.string.audio_translation_automatic);
-            case "es" -> Locale.forLanguageTag("es-MX").getDisplayName();
-            case "pt" -> Locale.forLanguageTag("pt-BR").getDisplayName();
-            case "sh-CN" -> activity.getString(R.string.audio_translation_shanghainese);
-            default -> Locale.forLanguageTag(language).getDisplayLanguage();
-        };
-    }
-
-    private void startAudioTranslation(AudioTranslationService service, String sourceLanguage, TrackSelectionOverride track) {
-        if (!isCurrentAudioTrack(track)) return;
-        String target = audioTargetLanguage();
-        List<Route> routes = player.getAudioTranslationRoutes(service, sourceLanguage, target);
-        if (player.startAudioTranslation(routes, target)) sheet.dismiss();
-        else Notify.show(R.string.audio_translation_start_failed);
-    }
-
-    @Nullable
-    private TrackSelectionOverride getSelectedAudioTrack() {
-        return isCurrentPlayback() ? TrackSelectionUtil.getFirstSelectedTrack(player.getCurrentTracks(), C.TRACK_TYPE_AUDIO) : null;
-    }
-
-    private boolean isCurrentAudioTrack(TrackSelectionOverride track) {
-        return track.equals(getSelectedAudioTrack());
-    }
-
-    private boolean isCurrentPlayback() {
-        return activity.getPlaybackPlayer() == player && !player.isReleased() && player.getPlaybackAttempt() == playbackAttempt && Objects.equals(player.getPlaybackId(), playbackId);
-    }
-
-    private void addTrackChoices(List<Choice> choices, SubtitleTranslationScope scope, SubtitleTranslationTrack track, boolean showLive) {
-        if (track.isBitmap()) {
-            String label = bitmapLabel(track);
-            choices.add(new Choice(label, () -> chooseOcrModel(model -> chooseEmbeddedLanguage(scope, track, model, label + " · " + modelName(model)))));
-        } else if (track.embedded() != null) {
-            String label = embeddedLabel(track);
-            choices.add(new Choice(label, () -> chooseEmbeddedLanguage(scope, track, null, label)));
-        }
-        if (track.live() && (showLive || track.isBitmap())) {
-            String label = activity.getString(track.secondary() ? R.string.content_translation_secondary_live : R.string.content_translation_live);
-            choices.add(new Choice(label, () -> chooseLiveLanguage(scope, track)));
-        }
-    }
-
-    private String embeddedLabel(SubtitleTranslationTrack track) {
-        return activity.getString(track.secondary() ? R.string.content_translation_secondary_embedded : R.string.content_translation_embedded);
-    }
-
-    private String bitmapLabel(SubtitleTranslationTrack track) {
-        boolean dvb = MimeTypes.APPLICATION_DVBSUBS.equals(track.embedded().mimeType());
-        if (dvb) return activity.getString(track.secondary() ? R.string.content_translation_secondary_dvb : R.string.content_translation_dvb);
-        return activity.getString(track.secondary() ? R.string.content_translation_secondary_pgs : R.string.content_translation_pgs);
-    }
-
-    private void chooseOcrModel(Consumer<OcrRuntime.Model> select) {
-        try {
-            List<Choice> choices = ocrModelChoices(select);
-            if (choices.isEmpty()) Notify.show(Notify.getMissingModuleMessage(RuntimeModule.OCR));
-            else open(new Page(R.string.content_translation_ocr_model, choices));
-        } catch (IOException e) {
-            Notify.show(Notify.getError(e));
-        }
-    }
-
-    private List<Choice> ocrModelChoices(Consumer<OcrRuntime.Model> select) throws IOException {
-        List<Choice> choices = new ArrayList<>();
-        for (OcrRuntime.Model model : OcrRuntime.Model.values()) {
-            if (!model.isAvailable()) continue;
-            choices.add(new Choice(modelName(model), () -> select.accept(model)));
-        }
-        return choices;
-    }
-
-    private String modelName(OcrRuntime.Model model) {
-        return activity.getString(switch (model) {
-            case LATIN -> R.string.content_translation_ocr_latin;
-            case CHINESE -> R.string.content_translation_ocr_chinese;
-            case JAPANESE -> R.string.content_translation_ocr_japanese;
-            case KOREAN -> R.string.content_translation_ocr_korean;
-        });
-    }
-
-    private void chooseEmbeddedLanguage(SubtitleTranslationScope scope, SubtitleTranslationTrack track, @Nullable OcrRuntime.Model model, String source) {
-        chooseLanguages(source, (language, title) -> player.startEmbeddedSubtitleTranslation(scope, track, model, language, title));
-    }
-
-    private void chooseLiveLanguage(SubtitleTranslationScope scope, SubtitleTranslationTrack track) {
-        chooseSubtitleLanguage(SubtitleTranslationSetting.getTargetLanguage(), code -> startLiveTranslation(scope, track, code));
-    }
-
-    private void startLiveTranslation(SubtitleTranslationScope scope, SubtitleTranslationTrack track, String language) {
-        if (track.isLiveBitmap()) chooseOcrModel(model -> onLiveTranslationStarted(player.startLiveBitmapSubtitleTranslation(scope, track, model, language), language));
-        else onLiveTranslationStarted(player.startLiveSubtitleTranslation(scope, track, language), language);
-    }
-
-    private void onLiveTranslationStarted(boolean started, String language) {
-        if (!started) return;
-        SubtitleTranslationSetting.putTargetLanguage(language);
-        sheet.dismiss();
-    }
-
-    private void chooseLanguages(String source, BiConsumer<String, String> translate) {
-        chooseSubtitleLanguage(SubtitleTranslationSetting.getTargetLanguage(), code -> startFileTranslation(source, code, translate));
-    }
-
-    private void startFileTranslation(String source, String language, BiConsumer<String, String> translate) {
-        if (!isCurrentPlayback()) return;
-        SubtitleTranslationSetting.putTargetLanguage(language);
-        translate.accept(language, activity.getString(R.string.content_translation_track, source, languageName(language)));
-        history.clear();
-        renderRoot(View.NO_ID);
-    }
-
     private String languageName(String code) {
         return switch (code) {
             case "zh-TW" -> activity.getString(R.string.content_translation_traditional_chinese);
@@ -447,32 +177,13 @@ public final class TrackTranslationDialog {
         };
     }
 
-    private void chooseExport(List<MediaItem.SubtitleConfiguration> translated) {
-        if (translated.size() == 1) {
-            export(translated.get(0));
-            return;
-        }
-        List<Choice> choices = new ArrayList<>();
-        for (MediaItem.SubtitleConfiguration track : translated) choices.add(new Choice(sourceName(track, choices.size()), () -> export(track)));
-        open(new Page(R.string.content_translation_export, choices));
+    @Nullable
+    private TrackSelectionOverride getSelectedAudioTrack() {
+        return isCurrentPlayback() ? TrackSelectionUtil.getFirstSelectedTrack(player.getCurrentTracks(), C.TRACK_TYPE_AUDIO) : null;
     }
 
-    private String sourceName(MediaItem.SubtitleConfiguration source, int index) {
-        return source.label == null || source.label.isBlank() ? activity.getString(R.string.content_translation_source, index + 1) : source.label;
-    }
-
-    private void export(MediaItem.SubtitleConfiguration track) {
-        finish(() -> exportIfCurrent(track));
-    }
-
-    private void exportIfCurrent(MediaItem.SubtitleConfiguration track) {
-        SubtitleTranslationScope current = player.getSubtitleTranslationScope();
-        if (current != null && current.translated().contains(track)) activity.exportTranslatedSubtitle(track);
-    }
-
-    private void finish(Runnable action) {
-        if (isCurrentPlayback()) action.run();
-        if (sheet != null) sheet.dismiss();
+    private boolean isCurrentPlayback() {
+        return activity.getPlaybackPlayer() == player && !player.isReleased() && player.getPlaybackAttempt() == playbackAttempt && Objects.equals(player.getPlaybackId(), playbackId);
     }
 
     private void open(Page page) {
@@ -511,7 +222,8 @@ public final class TrackTranslationDialog {
     }
 
     private void onStopTranslation(View view) {
-        finish(audioTrack ? player::stopAudioSubtitleTranslationAndForgetLive : player::stopTextSubtitleTranslationAndForgetLive);
+        if (isCurrentPlayback()) player.stopAudioSubtitleTranslationAndForgetLive();
+        if (sheet != null) sheet.dismiss();
     }
 
     private void goBack() {
@@ -542,8 +254,8 @@ public final class TrackTranslationDialog {
         binding.options.removeAllViews();
         List<Choice> choices = page.choices();
         for (int i = 0; i < choices.size(); i++) addOption(choices.get(i), i);
-        boolean active = history.isEmpty() && playbackState.active();
-        if (active && audioTrack) addAudioOffset();
+        boolean active = history.isEmpty() && playbackState.translating();
+        if (active) addAudioOffset();
         binding.scroll.setVisibility(active || !choices.isEmpty() ? View.VISIBLE : View.GONE);
         binding.scroll.scrollTo(0, 0);
         updateTranslationStatus();
@@ -621,7 +333,7 @@ public final class TrackTranslationDialog {
         PlaybackState state = readPlaybackState();
         if (history.isEmpty()) {
             refreshRoot(state);
-        } else if (!state.hasSameTracks(playbackState)) {
+        } else if (!state.tracks().equals(playbackState.tracks())) {
             int action = history.getLast().actionId();
             history.clear();
             renderRoot(state, action);
@@ -639,52 +351,35 @@ public final class TrackTranslationDialog {
     }
 
     private PlaybackState readPlaybackState() {
-        boolean ready = player.getPlaybackState() == Player.STATE_READY;
-        Tracks tracks = player.getCurrentTracks();
-        if (audioTrack) return readAudioPlaybackState(ready, tracks);
-        return new PlaybackState(ready, player.isLiveSubtitleTranslationRunning(), false, player.getSubtitleTranslationProgress() != null,
-                player.isTranslatedTrackSelected(), null, 0, tracks, player.getSubtitleSelectionRevision());
-    }
-
-    private PlaybackState readAudioPlaybackState(boolean ready, Tracks tracks) {
         boolean translating = player.isAudioSubtitleTranslationEnabled();
         AudioTranslationService service = player.getPreferredAudioTranslationService();
-        int help = service == null && !translating ? audioTranslationHelp() : 0;
-        return new PlaybackState(ready, false, translating, false, false, service, help, tracks, 0);
+        boolean enabled = AudioTranslationSetting.getOption(AudioTranslationService.LOCAL).enabled();
+        int help = translating ? 0 : localTranslationHelp(service, enabled);
+        return new PlaybackState(translating, service, enabled, help, player.getCurrentTracks());
     }
 
     @StringRes
-    private int audioTranslationHelp() {
-        if (player.isOpenAiPrefetchMissingSilero()) return R.string.audio_translation_install_silero;
-        // Speech recognition is cloud-only in this build (the local
-        // Silero module is voice-activity detection, not ASR), so a
-        // configured+enabled audio service with its API key is the
-        // first gate; say so before blaming PCM capture.
-        boolean anyReady = AudioTranslationSetting.getOptions().stream().anyMatch(AudioTranslationSetting.ServiceOption::isReady);
-        if (!anyReady) return player.isLive() ? R.string.audio_translation_live_realtime_only : R.string.audio_translation_enable_service;
-        if (!player.canPrefetchAudioTranslation() && !player.isAudioSubtitleTranslationPending()) {
+    private int localTranslationHelp(@Nullable AudioTranslationService service, boolean enabled) {
+        if (!SherpaModelManager.isInstalled()) return R.string.audio_translation_local_model_missing;
+        if (!enabled) return R.string.translation_local_speech_disabled;
+        if (service != null) return 0;
+        if (!player.isAudioSubtitleTranslationPending()) {
             int error = player.getAudioSubtitleTranslationError();
             if (error != 0) return error;
         }
-        // Live channels can only use realtime services; a ready
-        // prefetch-only service (e.g. Cloudflare) cannot translate
-        // them. In this build prefetch extraction is unavailable, so
-        // the same applies to VOD.
-        if (player.isLive()) return R.string.audio_translation_live_realtime_only;
-        boolean realtimeReady = AudioTranslationSetting.getOptions().stream().anyMatch(option -> option.isReady() && option.service().supportsRealtime());
-        return realtimeReady ? R.string.audio_translation_enable_service : R.string.audio_translation_realtime_only;
+        return R.string.audio_translation_pcm;
     }
 
     private void updateTranslationStatus() {
         boolean root = history.isEmpty();
-        bindTranslationStatus(binding, stop, root ? translationStatus() : "", root && playbackState.active(), audioTrack);
+        bindTranslationStatus(binding, stop, root ? translationStatus() : "", root && playbackState.translating());
     }
 
-    static void bindTranslationStatus(DialogSubtitleTranslationBinding binding, View stop, String status, boolean active, boolean audioTrack) {
+    static void bindTranslationStatus(DialogSubtitleTranslationBinding binding, View stop, String status, boolean active) {
         boolean restoreFocus = !active && stop.hasFocus();
         if (!TextUtils.equals(binding.description.getText(), status)) binding.description.setText(status);
         binding.description.setVisibility(status.isEmpty() ? View.GONE : View.VISIBLE);
-        updateStopAction(binding, active, audioTrack);
+        updateStopAction(binding, active);
         View first = binding.options.getChildAt(0);
         if (first != null) {
             first.setNextFocusUpId(active ? R.id.stop : View.NO_ID);
@@ -692,45 +387,21 @@ public final class TrackTranslationDialog {
         }
     }
 
-    private static void updateStopAction(DialogSubtitleTranslationBinding binding, boolean active, boolean audioTrack) {
+    private static void updateStopAction(DialogSubtitleTranslationBinding binding, boolean active) {
         int visibility = active ? View.VISIBLE : View.GONE;
         if (binding.statusAction.getVisibility() == visibility) return;
         binding.statusAction.setVisibility(visibility);
         View options = binding.options;
-        boolean spaceActions = active && !(audioTrack && Util.isLeanback());
-        int spacing = spaceActions ? PlaybackDialog.getActionSpacing(options) : options.getResources().getDimensionPixelSize(R.dimen.playback_dialog_spacing);
+        int spacing = options.getResources().getDimensionPixelSize(R.dimen.playback_dialog_spacing);
         options.setPaddingRelative(options.getPaddingStart(), spacing, options.getPaddingEnd(), options.getPaddingBottom());
     }
 
     private String translationStatus() {
-        if (audioTrack) return audioTranslationStatus();
-        Service service = player.getActiveSubtitleTranslationService();
-        SubtitleTranslation.Progress progress = player.getSubtitleTranslationProgress();
-        if (progress != null) return progressText(progress, service);
-        if (service != null) return activeTranslationStatus(service.label);
-        if (playbackState.translatedTrackSelected()) return activity.getString(R.string.translation_showing_translated_track);
-        return pageHelp();
-    }
-
-    private String audioTranslationStatus() {
-        AudioTranslationService service = player.getActiveAudioTranslationService();
-        return service == null ? pageHelp() : activeTranslationStatus(service.label);
-    }
-
-    private String activeTranslationStatus(@StringRes int serviceLabel) {
-        return activity.getString(R.string.translation_active_source, activity.getString(serviceLabel));
-    }
-
-    private String pageHelp() {
+        if (playbackState.translating()) {
+            return activity.getString(R.string.translation_active_source, activity.getString(R.string.translation_local_asr));
+        }
         int help = step.page().help();
         return help == 0 ? "" : activity.getString(help);
-    }
-
-    private String progressText(SubtitleTranslation.Progress progress, @Nullable Service service) {
-        if (progress.total() < 0) return activity.getString(R.string.content_translation_ocr_progress, progress.completed());
-        if (progress.total() == 0) return activity.getString(R.string.content_translation_reading);
-        if (service != null) return activity.getString(R.string.translation_active_progress, activity.getString(service.label), progress.completed(), progress.total());
-        return activity.getString(R.string.content_translation_progress, progress.completed(), progress.total());
     }
 
     private void addOption(Choice choice, int position) {
@@ -746,10 +417,6 @@ public final class TrackTranslationDialog {
     }
 
     private record Choice(String label, Runnable action, @IdRes int id, boolean selected) {
-
-        private Choice(String label, Runnable action) {
-            this(label, action, View.NO_ID, false);
-        }
 
         private Choice(@IdRes int id, String label, Runnable action) {
             this(label, action, id, false);
@@ -776,15 +443,7 @@ public final class TrackTranslationDialog {
         }
     }
 
-    private record PlaybackState(boolean ready, boolean liveSubtitles, boolean translatingAudio, boolean translatingFile, boolean translatedTrackSelected, @Nullable AudioTranslationService audioService, @StringRes int audioHelp, Tracks tracks, long selectionRevision) {
-
-        private boolean active() {
-            return liveSubtitles || translatingAudio || translatingFile || translatedTrackSelected;
-        }
-
-        private boolean hasSameTracks(PlaybackState other) {
-            return selectionRevision == other.selectionRevision && tracks.equals(other.tracks);
-        }
+    private record PlaybackState(boolean translating, @Nullable AudioTranslationService service, boolean enabled, @StringRes int help, Tracks tracks) {
     }
 
     public static final class BottomSheet extends BaseBottomSheetDialog {

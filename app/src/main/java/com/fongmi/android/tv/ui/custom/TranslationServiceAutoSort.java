@@ -89,7 +89,10 @@ public final class TranslationServiceAutoSort {
 
     private void startAudio() {
         List<AudioTranslationSetting.ServiceOption> options = AudioTranslationSetting.getOptions();
-        List<AudioTranslationSetting.ServiceOption> ready = options.stream().filter(AudioTranslationSetting.ServiceOption::isReady).toList();
+        // LOCAL runs on-device and always routes first; there is no
+        // cloud latency to probe, so it never takes part in auto-sort.
+        List<AudioTranslationSetting.ServiceOption> ready = options.stream()
+                .filter(option -> option.isReady() && !option.service().isLocal()).toList();
         if (ready.isEmpty()) {
             Notify.show(R.string.audio_translation_enable_service);
             return;
