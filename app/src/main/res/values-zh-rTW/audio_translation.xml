@@ -89,7 +89,7 @@
     <string name="local_speech_backend">翻譯後端 · %1$s</string>
     <string name="local_speech_backend_free">免費後端</string>
     <string name="local_speech_backend_off">關閉（僅顯示辨識原文）</string>
-    <string name="local_speech_backend_description">免費後端使用免費線上服務翻譯辨識出的文字，無需 API 金鑰；關閉後僅顯示辨識原文。</string>
+    <string name="local_speech_backend_description">Google 與 MyMemory 免費、無需金鑰；大模型使用你自己的 OpenAI 相容 API 地址、金鑰與模型；MTranServer 使用你自部署的伺服器地址。關閉後僅顯示辨識原文。</string>
     <string name="local_speech_choose_display">選擇字幕顯示</string>
     <string name="local_speech_display_mode">字幕顯示 · %1$s</string>
     <string name="local_speech_display_bilingual">雙語</string>
@@ -99,4 +99,14 @@
     <string name="local_speech_saved">已保存並應用。</string>
     <string name="local_speech_saved_pack_missing">已保存；下載所選語言包後辨識才能開始。</string>
 
+    <string name="local_speech_backend_google">Google 免費</string>
+    <string name="local_speech_backend_mymemory">MyMemory 免費</string>
+    <string name="local_speech_backend_llm">大模型（OpenAI 相容介面）</string>
+    <string name="local_speech_backend_mtran">MTranServer（自部署）</string>
+    <string name="local_speech_llm_url">API 地址，如 https://api.openai.com/v1</string>
+    <string name="local_speech_llm_key">API 金鑰</string>
+    <string name="local_speech_llm_model">模型名，如 gpt-4o-mini</string>
+    <string name="local_speech_mtran_url">MTranServer 地址，如 http://192.168.1.100:8989</string>
+    <string name="local_speech_mtran_token">Token（可選）</string>
+    <string name="local_speech_saved_backend_missing">已保存，但所選後端地址/模型未填寫，填寫前字幕只顯示原文。</string>
 </resources>

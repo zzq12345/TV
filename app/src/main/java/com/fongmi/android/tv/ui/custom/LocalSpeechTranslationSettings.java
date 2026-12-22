@@ -35,7 +35,7 @@ import java.util.function.IntConsumer;
  */
 public final class LocalSpeechTranslationSettings {
 
-    private static final List<String> BACKENDS = List.of(AudioTranslationSetting.BACKEND_FREE, AudioTranslationSetting.BACKEND_OFF);
+    private static final List<String> BACKENDS = AudioTranslationSetting.TRANSLATION_BACKENDS;
     private static final List<String> DISPLAY_MODES = List.of(AudioTranslationSetting.DISPLAY_BILINGUAL, AudioTranslationSetting.DISPLAY_TRANSLATED, AudioTranslationSetting.DISPLAY_ORIGINAL);
     // Simplified Chinese first, then Traditional Chinese, then English:
     // the two Chinese variants are the point of this setting, so they
@@ -80,6 +80,11 @@ public final class LocalSpeechTranslationSettings {
         binding.localSpeechTargetLanguage.setOnClickListener(view -> chooseTargetLanguage());
         binding.localSpeechBackend.setOnClickListener(view -> chooseBackend());
         binding.localSpeechDisplayMode.setOnClickListener(view -> chooseDisplayMode());
+        binding.localSpeechLlmUrl.setText(AudioTranslationSetting.getLlmUrl());
+        binding.localSpeechLlmKey.setText(AudioTranslationSetting.getLlmKey());
+        binding.localSpeechLlmModel.setText(AudioTranslationSetting.getLlmModel());
+        binding.localSpeechMtranUrl.setText(AudioTranslationSetting.getMtranUrl());
+        binding.localSpeechMtranToken.setText(AudioTranslationSetting.getMtranToken());
         binding.localSpeechSave.setOnClickListener(view -> save());
     }
 
@@ -99,10 +104,15 @@ public final class LocalSpeechTranslationSettings {
         AudioTranslationSetting.putSourceLanguagePack(draftSourcePack);
         AudioTranslationSetting.putTargetLanguage(draftTargetLanguage);
         AudioTranslationSetting.putTranslationBackend(draftBackend);
+        AudioTranslationSetting.putBackendConnection(text(binding.localSpeechLlmUrl), text(binding.localSpeechLlmKey), text(binding.localSpeechLlmModel), text(binding.localSpeechMtranUrl), text(binding.localSpeechMtranToken));
         AudioTranslationSetting.putSubtitleDisplayMode(draftDisplayMode);
         boolean packMissing = draftEnabled && !SherpaModelManager.isInstalled(draftSourcePack);
-        int message = packMissing ? R.string.local_speech_saved_pack_missing : R.string.local_speech_saved;
-        Toast.makeText(context, message, packMissing ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
+        boolean backendMissing = (AudioTranslationSetting.BACKEND_LLM.equals(draftBackend)
+                && (text(binding.localSpeechLlmUrl).isEmpty() || text(binding.localSpeechLlmModel).isEmpty()))
+                || (AudioTranslationSetting.BACKEND_MTRAN.equals(draftBackend) && text(binding.localSpeechMtranUrl).isEmpty());
+        int message = backendMissing ? R.string.local_speech_saved_backend_missing
+                : packMissing ? R.string.local_speech_saved_pack_missing : R.string.local_speech_saved;
+        Toast.makeText(context, message, backendMissing || packMissing ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
     }
 
     private void chooseSourcePack() {
@@ -215,6 +225,8 @@ public final class LocalSpeechTranslationSettings {
         binding.localSpeechTargetLanguage.setText(context.getString(R.string.local_speech_target_language, targetLanguageName(draftTargetLanguage)));
         binding.localSpeechBackend.setText(context.getString(R.string.local_speech_backend, backendName(draftBackend)));
         binding.localSpeechDisplayMode.setText(context.getString(R.string.local_speech_display_mode, displayModeName(draftDisplayMode)));
+        binding.localSpeechLlmFields.setVisibility(AudioTranslationSetting.BACKEND_LLM.equals(draftBackend) ? View.VISIBLE : View.GONE);
+        binding.localSpeechMtranFields.setVisibility(AudioTranslationSetting.BACKEND_MTRAN.equals(draftBackend) ? View.VISIBLE : View.GONE);
         refreshPack();
     }
 
@@ -274,7 +286,18 @@ public final class LocalSpeechTranslationSettings {
     }
 
     private String backendName(String backend) {
-        return context.getString(AudioTranslationSetting.BACKEND_OFF.equals(backend) ? R.string.local_speech_backend_off : R.string.local_speech_backend_free);
+        int name = switch (backend) {
+            case AudioTranslationSetting.BACKEND_OFF -> R.string.local_speech_backend_off;
+            case AudioTranslationSetting.BACKEND_MYMEMORY -> R.string.local_speech_backend_mymemory;
+            case AudioTranslationSetting.BACKEND_LLM -> R.string.local_speech_backend_llm;
+            case AudioTranslationSetting.BACKEND_MTRAN -> R.string.local_speech_backend_mtran;
+            default -> R.string.local_speech_backend_google;
+        };
+        return context.getString(name);
+    }
+
+    private static String text(android.widget.EditText edit) {
+        return edit.getText() == null ? "" : edit.getText().toString().strip();
     }
 
     private String displayModeName(String mode) {

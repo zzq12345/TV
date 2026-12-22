@@ -459,7 +459,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         if (targetLanguage == null || targetLanguage.isBlank()) targetLanguage = initialTargetLanguage;
         @Nullable String translated = "off".equals(backend) || "original".equals(mode)
                 ? null
-                : translateSegment(source, targetLanguage);
+                : translateSegment(backend, source, targetLanguage);
         if (!isActive(gen)) return;
         String display;
         if (translated == null || "original".equals(mode)) {
@@ -479,10 +479,10 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         }
     }
 
-    private String translateSegment(String source, String targetLanguage) {
+    private String translateSegment(String backend, String source, String targetLanguage) {
         if (isChineseTarget(targetLanguage) && cjkRatio(source) >= CJK_SKIP_RATIO) return convertForTarget(source, targetLanguage);
         try {
-            String translated = FreeTextTranslation.translate(source, targetLanguage, TRANSLATE_TIMEOUT_MS);
+            String translated = FreeTextTranslation.translate(backend, source, targetLanguage, TRANSLATE_TIMEOUT_MS);
             if (translated != null && !translated.isBlank()) return convertForTarget(translated.strip(), targetLanguage);
             Log.w(TAG, logPrefix() + " stage=translate_empty");
         } catch (IOException | RuntimeException e) {
@@ -492,9 +492,11 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         return convertForTarget(source, targetLanguage);
     }
 
-    /** Unknown values keep the previous behaviour: free translation on. */
+    /** Unknown/legacy values fall back to the Google free backend. */
     private static String normalizeBackend(@Nullable String backend) {
-        return backend != null && "off".equalsIgnoreCase(backend.strip()) ? "off" : "free";
+        if (backend == null) return AudioTranslationSetting.BACKEND_GOOGLE;
+        String normalized = backend.strip().toLowerCase(java.util.Locale.ROOT);
+        return AudioTranslationSetting.TRANSLATION_BACKENDS.contains(normalized) ? normalized : AudioTranslationSetting.BACKEND_GOOGLE;
     }
 
     /** Unknown values fall back to bilingual (translated + original). */

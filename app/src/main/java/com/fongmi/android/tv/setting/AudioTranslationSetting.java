@@ -34,7 +34,13 @@ public final class AudioTranslationSetting {
     public static final List<String> SOURCE_LANGUAGE_PACKS = List.of("zh-en", "zh", "en", "fr", "es", "ja", "de", "ko");
     public static final String DEFAULT_SOURCE_LANGUAGE_PACK = "zh-en";
     public static final String BACKEND_OFF = "off";
+    /** Legacy value from before backends were split; read as Google. */
     public static final String BACKEND_FREE = "free";
+    public static final String BACKEND_GOOGLE = "google";
+    public static final String BACKEND_MYMEMORY = "mymemory";
+    public static final String BACKEND_LLM = "llm";
+    public static final String BACKEND_MTRAN = "mtran";
+    public static final List<String> TRANSLATION_BACKENDS = List.of(BACKEND_OFF, BACKEND_GOOGLE, BACKEND_MYMEMORY, BACKEND_LLM, BACKEND_MTRAN);
     public static final String DISPLAY_BILINGUAL = "bilingual";
     public static final String DISPLAY_TRANSLATED = "translated";
     public static final String DISPLAY_ORIGINAL = "original";
@@ -50,15 +56,38 @@ public final class AudioTranslationSetting {
         preferences().edit().putString(SOURCE_LANGUAGE_PACK, pack).apply();
     }
 
-    /** Translation backend: {@link #BACKEND_OFF} (original text only) or {@link #BACKEND_FREE}. */
+    /** Translation backend, one of {@link #TRANSLATION_BACKENDS}. */
     public static String getTranslationBackend() {
-        String backend = preferences().getString(TRANSLATION_BACKEND, BACKEND_FREE);
-        return BACKEND_OFF.equals(backend) ? BACKEND_OFF : BACKEND_FREE;
+        String backend = preferences().getString(TRANSLATION_BACKEND, BACKEND_GOOGLE);
+        if (BACKEND_FREE.equals(backend)) return BACKEND_GOOGLE;
+        return backend != null && TRANSLATION_BACKENDS.contains(backend) ? backend : BACKEND_GOOGLE;
     }
 
     public static void putTranslationBackend(String backend) {
-        if (!BACKEND_OFF.equals(backend) && !BACKEND_FREE.equals(backend)) return;
+        if (backend == null || !TRANSLATION_BACKENDS.contains(backend)) return;
         preferences().edit().putString(TRANSLATION_BACKEND, backend).apply();
+    }
+
+    // User-supplied backend connection details, stored only in the
+    // app's private preferences; never baked into the APK.
+    public static String getLlmUrl() { return preferences().getString("llm_url", ""); }
+    public static String getLlmKey() { return preferences().getString("llm_key", ""); }
+    public static String getLlmModel() { return preferences().getString("llm_model", ""); }
+    public static String getMtranUrl() { return preferences().getString("mtran_url", ""); }
+    public static String getMtranToken() { return preferences().getString("mtran_token", ""); }
+
+    public static void putBackendConnection(String llmUrl, String llmKey, String llmModel, String mtranUrl, String mtranToken) {
+        preferences().edit()
+                .putString("llm_url", trim(llmUrl))
+                .putString("llm_key", trim(llmKey))
+                .putString("llm_model", trim(llmModel))
+                .putString("mtran_url", trim(mtranUrl))
+                .putString("mtran_token", trim(mtranToken))
+                .apply();
+    }
+
+    private static String trim(String value) {
+        return value == null ? "" : value.strip();
     }
 
     /** Subtitle display: {@link #DISPLAY_BILINGUAL}, {@link #DISPLAY_TRANSLATED} or {@link #DISPLAY_ORIGINAL}. */
