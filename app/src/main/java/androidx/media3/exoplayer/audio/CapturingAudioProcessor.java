@@ -77,6 +77,12 @@ public final class CapturingAudioProcessor implements AudioProcessor, PlaybackPc
 
             @Override
             public void onTimelineChanged(Timeline timeline, int reason) {
+                // Keep the position anchor fresh: a stream started by
+                // configure()/flush() is timestamped from it, and a
+                // stale (e.g. zero) anchor makes every captured chunk
+                // look older than the playhead, so the recognizer
+                // drops it as stale and no captions ever appear.
+                cachedPositionUs = Math.max(0, player.getCurrentPosition()) * 1_000L;
                 if (timeline.isEmpty()) {
                     cachedPeriodUid = null;
                     return;
@@ -84,6 +90,17 @@ public final class CapturingAudioProcessor implements AudioProcessor, PlaybackPc
                 int periodIndex = player.getCurrentPeriodIndex();
                 cachedPeriodUid = periodIndex >= 0 && periodIndex < timeline.getPeriodCount()
                         ? timeline.getUidOfPeriod(periodIndex) : null;
+            }
+
+            @Override
+            public void onPlaybackStateChanged(int playbackState) {
+                cachedPositionUs = Math.max(0, player.getCurrentPosition()) * 1_000L;
+            }
+
+            @Override
+            public void onMediaItemTransition(
+                    @androidx.annotation.Nullable androidx.media3.common.MediaItem mediaItem, int reason) {
+                cachedPositionUs = Math.max(0, player.getCurrentPosition()) * 1_000L;
             }
         });
     }

@@ -8,7 +8,7 @@
     <string name="translation_cloudflare_authorization">請確認 API 權杖具備此 Cloudflare 帳戶的 Workers AI 讀取權限。</string>
     <string name="translation_cloudflare_invalid_account">請輸入 32 碼的 Cloudflare 帳戶 ID。</string>
     <string name="audio_translation_cloudflare_invalid_model">Cloudflare 音軌翻譯目前使用的模型不受支援。</string>
-    <string name="audio_translation_mpv_runtime">目前的 mpv 模組未提供已解碼音訊，請更新 mpv 模組後再使用音軌翻譯。</string>
+    <string name="audio_translation_mpv_runtime">本地語音字幕需要已解碼的 PCM 音訊，目前的 mpv 引擎無法提供。請把播放引擎切換為 Exo 後再使用。</string>
     <string name="audio_translation_passthrough">音訊直通時無法使用音軌翻譯。請關閉直通以改用 PCM。</string>
     <string name="audio_translation_tunneling">請關閉隧道播放以使用音軌翻譯。</string>
     <string name="audio_translation_pcm">音軌翻譯需要已解碼的 PCM 音軌。</string>
@@ -63,7 +63,7 @@
     <string name="translation_local_speech_disabled">本地語音翻譯目前關閉；開啟後直接辨識語音翻譯，不需要字幕。</string>
 
     <string name="local_speech_title">即時語音字幕與翻譯</string>
-    <string name="local_speech_description">在本機辨識播放中的音訊，即時顯示字幕，並可翻譯成所選語言。修改後點「保存並應用」才生效。</string>
+    <string name="local_speech_description">在本機辨識播放中的音訊，即時顯示字幕，並可翻譯成所選語言。保存並應用後，點播和直播播放時會自動開啟辨識；需使用 Exo 引擎（mpv、音訊直通和隧道播放無法提供 PCM）。</string>
     <string name="local_speech_enable">啟用播放音訊辨識</string>
     <string name="local_speech_choose_source">選擇辨識語種</string>
     <string name="local_speech_source_language">辨識語種 · %1$s</string>
@@ -96,7 +96,7 @@
     <string name="local_speech_display_translated">僅譯文</string>
     <string name="local_speech_display_original">僅原文</string>
     <string name="local_speech_save_apply">保存並應用</string>
-    <string name="local_speech_saved">已保存並應用。</string>
+    <string name="local_speech_saved">已保存並應用。播放時將自動開啟語音字幕。</string>
     <string name="local_speech_saved_pack_missing">已保存；下載所選語言包後辨識才能開始。</string>
 
     <string name="local_speech_backend_google">Google 免費</string>
@@ -118,4 +118,8 @@
     <string name="local_speech_test_running">檢測中…</string>
     <string name="local_speech_test_ok">%1$s 正常 · %2$d ms · %3$s</string>
     <string name="local_speech_test_failed">%1$s 失敗 · %2$d ms · %3$s</string>
+    <string name="local_speech_auto_not_enabled">語音字幕尚未啟用。請在「即時語音字幕與翻譯」設定中開啟辨識並保存。</string>
+    <string name="local_speech_auto_pack_missing">語音字幕已啟用，但所選辨識語言包尚未下載。請到「即時語音字幕與翻譯」設定中下載語言包。</string>
+    <string name="local_speech_auto_backend_missing">翻譯後端尚未設定，語音字幕只顯示辨識原文。請在設定中填寫後端地址/模型。</string>
+    <string name="local_speech_auto_started">本地語音字幕已開啟，模型載入後顯示首句字幕。</string>
 </resources>

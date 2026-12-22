@@ -9,7 +9,7 @@
     <string name="translation_cloudflare_authorization">Check that the API token has Workers AI Read permission for this Cloudflare account.</string>
     <string name="translation_cloudflare_invalid_account">Enter the 32-character Cloudflare Account ID.</string>
     <string name="audio_translation_cloudflare_invalid_model">The configured Cloudflare audio translation model is unsupported.</string>
-    <string name="audio_translation_mpv_runtime">This mpv build does not expose decoded audio. Update the mpv module to use audio translation.</string>
+    <string name="audio_translation_mpv_runtime">Local speech subtitles need decoded PCM audio, which the mpv engine does not provide here. Switch the player engine to Exo to use them.</string>
     <string name="audio_translation_passthrough">Audio translation is unavailable during audio passthrough. Turn off passthrough to use PCM.</string>
     <string name="audio_translation_tunneling">Turn off tunneled playback to translate audio.</string>
     <string name="audio_translation_pcm">Audio translation requires a decoded PCM audio track.</string>
@@ -64,7 +64,7 @@
     <string name="translation_local_speech_disabled">Local speech translation is off. Turn it on to translate speech on this device, no subtitles needed.</string>
 
     <string name="local_speech_title">Realtime speech subtitles and translation</string>
-    <string name="local_speech_description">Recognize the playing audio on this device and show realtime subtitles, optionally translated. Changes take effect after you save and apply them.</string>
+    <string name="local_speech_description">Recognize the playing audio on this device and show realtime subtitles, optionally translated. Save and apply, then playback (VOD and live) starts recognition automatically; the Exo engine is required (mpv, audio passthrough and tunneling provide no PCM).</string>
     <string name="local_speech_enable">Enable playback audio recognition</string>
     <string name="local_speech_choose_source">Choose recognition language</string>
     <string name="local_speech_source_language">Recognition language · %1$s</string>
@@ -97,7 +97,7 @@
     <string name="local_speech_display_translated">Translation only</string>
     <string name="local_speech_display_original">Original only</string>
     <string name="local_speech_save_apply">Save and apply</string>
-    <string name="local_speech_saved">Saved and applied.</string>
+    <string name="local_speech_saved">Saved and applied. Speech subtitles will start automatically during playback.</string>
     <string name="local_speech_saved_pack_missing">Saved. Download the selected language pack before recognition can start.</string>
 
     <string name="local_speech_backend_google">Google (free)</string>
@@ -119,4 +119,8 @@
     <string name="local_speech_test_running">Testing…</string>
     <string name="local_speech_test_ok">%1$s OK · %2$d ms · %3$s</string>
     <string name="local_speech_test_failed">%1$s failed · %2$d ms · %3$s</string>
+    <string name="local_speech_auto_not_enabled">Speech subtitles are not enabled yet. Turn on recognition in realtime speech subtitle settings and save.</string>
+    <string name="local_speech_auto_pack_missing">Speech subtitles are on, but the selected recognition language pack is not downloaded yet. Download it in realtime speech subtitle settings.</string>
+    <string name="local_speech_auto_backend_missing">The translation backend is not configured, so speech subtitles show the recognized original only. Fill in the backend address/model in settings.</string>
+    <string name="local_speech_auto_started">Local speech subtitles started. The first captions appear after the model loads.</string>
 </resources>

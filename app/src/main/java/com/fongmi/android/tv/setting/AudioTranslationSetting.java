@@ -105,6 +105,29 @@ public final class AudioTranslationSetting {
         preferences().edit().putString(SUBTITLE_DISPLAY_MODE, mode).apply();
     }
 
+    /** Whether the user switched local speech recognition on in settings. */
+    public static boolean isLocalSpeechEnabled() {
+        return getOption(AudioTranslationService.LOCAL).enabled();
+    }
+
+    /** Whether the selected recognition language pack is downloaded. */
+    public static boolean isLocalSpeechPackInstalled() {
+        return SherpaModelManager.isInstalled(getSourceLanguagePack());
+    }
+
+    /**
+     * Whether the selected translation backend can actually translate.
+     * Off and the free backends need no connection details; the
+     * large-model and MTranServer backends need their address (and
+     * model) filled in, otherwise subtitles show the original only.
+     */
+    public static boolean isTranslationBackendConfigured() {
+        String backend = getTranslationBackend();
+        if (BACKEND_LLM.equals(backend)) return !getLlmUrl().isBlank() && !getLlmModel().isBlank();
+        if (BACKEND_MTRAN.equals(backend)) return !getMtranUrl().isBlank();
+        return true;
+    }
+
     public static String getTargetLanguage() {
         String language = preferences().getString(TARGET_LANGUAGE, "");
         List<String> targets = AudioTranslationService.TARGET_LANGUAGES;
@@ -227,7 +250,13 @@ public final class AudioTranslationSetting {
     }
 
     private static ServiceOption resolveOption(SharedPreferences values, AudioTranslationService service, CustomTranslationSetting custom, @Nullable Credentials draft) {
-        if (service.isLocal()) return new ServiceOption(service, new Credentials("", ""), isEnabled(values, service, true), "");
+        // Local speech is opt-in: playback auto-starts recognition
+        // when this is on, so the default must be off until the user
+        // enables it in settings (or starts it from the track dialog,
+        // which stores an explicit true). A pack downloaded without
+        // saving the switch therefore does not silently turn it on;
+        // playback instead prompts that it is not enabled yet.
+        if (service.isLocal()) return new ServiceOption(service, new Credentials("", ""), isEnabled(values, service, false), "");
         if (service.isCustom()) return resolveCustomOption(custom, draft);
         Service config = custom.service();
         Provider provider = config.getAudioTranslation().getProvider(service.name());

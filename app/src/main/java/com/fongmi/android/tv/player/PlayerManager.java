@@ -104,9 +104,11 @@ import org.json.JSONException;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
@@ -132,6 +134,18 @@ public class PlayerManager implements ParseCallback {
     @Nullable private AudioEpisodeTranslation audioEpisodeTranslation;
     @Nullable private LiveTranslationCarry liveTranslationCarry;
     private final Runnable liveTranslationRestart = this::attemptLiveTranslationRestart;
+    // Auto-start state for local speech subtitles (settings-driven):
+    // notices already shown this session, the playback the user
+    // manually stopped it on (never auto-restart that one), the
+    // playback an auto-started run failed on (no retry loop), and
+    // whether the current run was auto-started.
+    private final Set<Integer> autoSpeechNotices = new HashSet<>();
+    @Nullable private String autoSpeechManualStopKey;
+    @Nullable private String autoSpeechFailedKey;
+    private boolean autoSpeechRun;
+    private boolean autoSpeechRetryScheduled;
+    @Nullable private String autoSpeechRetryKey;
+    private int autoSpeechRetries;
     private long audioSubtitleOffsetMs;
     private final LiveSubtitleOverlay liveSubtitleOverlay = new LiveSubtitleOverlay();
     @Nullable private LiveBitmapTranslation liveBitmapTranslation;
@@ -962,6 +976,8 @@ public class PlayerManager implements ParseCallback {
         pruneLiveTranslationCarry();
         audioEpisodeTranslation = null;
         AudioTranslationRun run = Objects.requireNonNull(audioTranslationRun);
+        autoSpeechManualStopKey = null;
+        autoSpeechFailedKey = null;
         rememberAudioSourceLanguage(run.routes.get(run.routeIndex), source.track());
         if (run.routes.get(run.routeIndex).prefetch() && prefetchedAudioTranslation.isSpeechModuleMissing() && !isOpenAiPrefetchMissingSilero()) Notify.show(Notify.getMissingModuleMessage(RuntimeModule.SILERO));
         return true;
@@ -1061,6 +1077,11 @@ public class PlayerManager implements ParseCallback {
 
     private void onAudioSubtitleTranslationFailed(AudioTranslationRun run, @Nullable AudioTranslationSource source, int index, int nextIndex, int error) {
         if (!isCurrentAudioRoute(run, index)) return;
+        // An auto-started run that failed must not be retried by the
+        // next tracks/state event on the same playback; the error
+        // toast below already told the user why. A new playback (or a
+        // manual start) may try again.
+        if (autoSpeechRun) autoSpeechFailedKey = autoSpeechKey();
         boolean currentSource = Objects.equals(source, getAudioTranslationSource());
         if (nextIndex != C.INDEX_UNSET && currentSource && source != null && source.player() == run.initialSource.player() && startNextAudioRoute(run, source, nextIndex)) return;
         finishAudioTranslation();
@@ -1134,6 +1155,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     public void stopAudioSubtitleTranslation() {
+        autoSpeechRun = false;
         boolean active = isAudioSubtitleTranslationEnabled();
         audioEpisodeTranslation = null;
         audioTranslationRun = null;
@@ -1145,6 +1167,10 @@ public class PlayerManager implements ParseCallback {
 
     /** User-facing stop: also forgets any live carry-over restart. */
     public void stopAudioSubtitleTranslationAndForgetLive() {
+        // Respect the manual stop for this playback: settings-driven
+        // auto-start must not immediately turn it back on. The next
+        // video/channel (new playback key) auto-starts again.
+        autoSpeechManualStopKey = autoSpeechKey();
         if (liveTranslationCarry != null) liveTranslationCarry.audioRoutes = null;
         pruneLiveTranslationCarry();
         stopAudioSubtitleTranslation();
@@ -1214,6 +1240,107 @@ public class PlayerManager implements ParseCallback {
         // Some live sources (RTSP, progressive streams) never report a
         // live timeline; LiveActivity still marks them TV_CHANNEL.
         return spec != null && spec.getMetadata() != null && spec.getMetadata().mediaType != null && spec.getMetadata().mediaType == MediaMetadata.MEDIA_TYPE_TV_CHANNEL;
+    }
+
+    private String autoSpeechKey() {
+        return playbackId + "|" + playbackAttempt + "|" + (spec == null ? "" : String.valueOf(spec.getKey()));
+    }
+
+    private void notifyAutoSpeech(int message) {
+        if (autoSpeechNotices.add(message)) Notify.show(message);
+    }
+
+    /**
+     * The audio track / PCM format may not be known at the first
+     * STATE_READY (especially live). Retry briefly instead of
+     * depending on a later tracks/state event that may never come;
+     * capped so a trackless or never-configuring stream cannot
+     * poll forever.
+     */
+    private void scheduleAutoSpeechRetry(String key, boolean notifyOnExhaust) {
+        if (!key.equals(autoSpeechRetryKey)) {
+            autoSpeechRetryKey = key;
+            autoSpeechRetries = 0;
+        }
+        if (autoSpeechRetryScheduled) return;
+        if (++autoSpeechRetries > 30) {
+            if (notifyOnExhaust) notifyAutoSpeech(R.string.audio_translation_pcm);
+            return;
+        }
+        autoSpeechRetryScheduled = true;
+        App.post(() -> {
+            autoSpeechRetryScheduled = false;
+            attemptAutoLocalSpeech();
+        }, 1_000);
+    }
+
+    /**
+     * Settings-driven auto-start for local speech subtitles.
+     *
+     * <p>Enabling recognition in settings (and downloading the
+     * language pack) is the opt-in: VOD and live playback then start
+     * recognition by themselves at STATE_READY / when the audio
+     * track appears, with no manual step in the track dialog. When a
+     * condition is missing the playback screen says which one
+     * (not enabled, pack not downloaded, mpv/passthrough/tunneling
+     * has no PCM, backend not configured) instead of silently
+     * showing nothing; each notice is shown once per session and
+     * re-armed after a successful start. A backend that is off or
+     * unconfigured still starts recognition and shows the recognized
+     * original text.
+     */
+    private void attemptAutoLocalSpeech() {
+        if (player == null || engine == null || spec == null) return;
+        if (player.getPlaybackState() != Player.STATE_READY || !player.getPlayWhenReady()) return;
+        if (isAudioSubtitleTranslationEnabled()) return;
+        String key = autoSpeechKey();
+        if (key.equals(autoSpeechManualStopKey) || key.equals(autoSpeechFailedKey)) return;
+        if (!AudioTranslationSetting.isLocalSpeechEnabled()) {
+            // Only prompt when a downloaded pack shows the user
+            // meant to use this; never nag untouched installs.
+            if (AudioTranslationSetting.isLocalSpeechPackInstalled()) notifyAutoSpeech(R.string.local_speech_auto_not_enabled);
+            return;
+        }
+        if (!AudioTranslationSetting.isLocalSpeechPackInstalled()) {
+            notifyAutoSpeech(R.string.local_speech_auto_pack_missing);
+            return;
+        }
+        if (getAudioTranslationSource() == null) {
+            scheduleAutoSpeechRetry(key, false); // audio track not selected yet
+            return;
+        }
+        if (!canRealtimeAudioTranslation()) {
+            if (isAudioSubtitleTranslationPending()) {
+                scheduleAutoSpeechRetry(key, true); // PCM format not known yet
+                return;
+            }
+            int error = getAudioSubtitleTranslationError();
+            notifyAutoSpeech(error != 0 ? error : R.string.audio_translation_pcm);
+            return;
+        }
+        String target = AudioTranslationSetting.getTargetLanguage();
+        if (!AudioTranslationService.TARGET_LANGUAGES.contains(target)) target = "zh-TW";
+        List<Route> routes = getAudioTranslationRoutes(AudioTranslationService.LOCAL, "", target);
+        if (routes.isEmpty() || !startAudioTranslation(routes, target)) {
+            notifyAutoSpeech(R.string.audio_translation_start_failed);
+            return;
+        }
+        autoSpeechRun = true;
+        autoSpeechRetryKey = null;
+        autoSpeechRetries = 0;
+        // Conditions are met now; re-arm the missing-condition
+        // notices so a later regression is reported again. The
+        // backend/started notices stay once-per-session.
+        autoSpeechNotices.remove(R.string.local_speech_auto_not_enabled);
+        autoSpeechNotices.remove(R.string.local_speech_auto_pack_missing);
+        autoSpeechNotices.remove(R.string.audio_translation_mpv_runtime);
+        autoSpeechNotices.remove(R.string.audio_translation_passthrough);
+        autoSpeechNotices.remove(R.string.audio_translation_tunneling);
+        autoSpeechNotices.remove(R.string.audio_translation_pcm);
+        autoSpeechNotices.remove(R.string.audio_translation_start_failed);
+        if (AudioTranslationSetting.isTranslationBackendConfigured()) autoSpeechNotices.remove(R.string.local_speech_auto_backend_missing);
+        else notifyAutoSpeech(R.string.local_speech_auto_backend_missing);
+        notifyAutoSpeech(R.string.local_speech_auto_started);
     }
 
     private void attemptLiveTranslationRestart() {
@@ -1287,6 +1414,7 @@ public class PlayerManager implements ParseCallback {
 
     private void finishAudioTranslation() {
         if (!isAudioSubtitleTranslationEnabled()) return;
+        autoSpeechRun = false;
         audioTranslationRun = null;
         updateSubtitleOutputVisibility();
     }
@@ -1900,6 +2028,9 @@ public class PlayerManager implements ParseCallback {
     public void bindPlayerView(PlayerView playerView) {
         if (engine != null) engine.bindPlayerView(playerView);
         liveSubtitleOverlay.bind(playerView);
+        // Returning to an already-ready playback (e.g. after saving
+        // speech settings) should pick the setting up too.
+        attemptAutoLocalSpeech();
     }
 
     public void unbindPlayerView(PlayerView playerView) {
@@ -2566,6 +2697,7 @@ public class PlayerManager implements ParseCallback {
             } else if (state == Player.STATE_READY) {
                 liveSubtitleTranslation.onInputChanged();
                 attemptLiveTranslationRestart();
+                attemptAutoLocalSpeech();
                 refreshAttempted = false;
                 MediaItem item = player.getCurrentMediaItem();
                 if (item != null && spec != null && Objects.equals(item.mediaId, spec.getKey())) retainSubtitlePublications();
@@ -2584,7 +2716,15 @@ public class PlayerManager implements ParseCallback {
             }
             onAudioTranslationTrackChanged();
             attemptLiveTranslationRestart();
+            attemptAutoLocalSpeech();
             if (initialize) callback.onTracksChanged();
+        }
+
+        @Override
+        public void onPlayWhenReadyChanged(boolean playWhenReady, int reason) {
+            // Resuming after saving speech settings while paused at
+            // STATE_READY fires no state/tracks event.
+            if (playWhenReady) attemptAutoLocalSpeech();
         }
 
         @Override
