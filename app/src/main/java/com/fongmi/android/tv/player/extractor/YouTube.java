@@ -84,11 +84,21 @@ public class YouTube implements Source.Extractor {
         result.setDirect();
         result.setSubs(getSubtitles(info.getSubtitles()));
         result.setList(List.of(convert(info).trans()));
-        return getPlayUrl(info);
+        String url = getPlayUrl(info);
+        // Label the resolved stream so playback never has to guess:
+        // live HLS/DASH manifest URLs and the data: DASH document
+        // generated for non-live streams are otherwise extension-less
+        // (the data: URI is opaque and has no path/query at all).
+        if (url.startsWith("data:" + MimeTypes.APPLICATION_MPD)) result.setFormat(MimeTypes.APPLICATION_MPD);
+        else if (isLive(info) && !info.getHlsUrl().isEmpty()) result.setFormat(MimeTypes.APPLICATION_M3U8);
+        else if (isLive(info)) result.setFormat(MimeTypes.APPLICATION_MPD);
+        return url;
     }
 
     private String getPlayUrl(StreamInfo info) throws Exception {
-        return isLive(info) ? getLive(info) : getMpd(info);
+        String url = isLive(info) ? getLive(info) : getMpd(info);
+        if (url == null || url.isEmpty()) throw new ExtractException(ResUtil.getString(R.string.error_play_url));
+        return url;
     }
 
     private Vod convert(StreamInfo info) {
@@ -104,8 +114,12 @@ public class YouTube implements Source.Extractor {
         return StreamType.LIVE_STREAM.equals(info.getStreamType());
     }
 
-    private String getLive(StreamInfo info) {
-        return !info.getHlsUrl().isEmpty() ? info.getHlsUrl() : info.getDashMpdUrl();
+    private String getLive(StreamInfo info) throws Exception {
+        String url = !info.getHlsUrl().isEmpty() ? info.getHlsUrl() : info.getDashMpdUrl();
+        // A clear extraction error beats handing an empty URL to the
+        // player, which surfaces as an opaque load failure.
+        if (url == null || url.isEmpty()) throw new ExtractException(ResUtil.getString(R.string.error_play_url));
+        return url;
     }
 
     private String getMpd(StreamInfo info) throws Exception {

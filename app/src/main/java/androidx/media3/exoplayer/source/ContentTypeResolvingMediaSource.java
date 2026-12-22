@@ -200,6 +200,29 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
                     }
                 }
             }
+            if (!uri.isHierarchical()) {
+                // Opaque URIs (data:, magnet:, edl:...) have no path or
+                // query; getQueryParameter/getEncodedQuery throw
+                // UnsupportedOperationException ("This isn't a
+                // hierarchical URI"). The YouTube extractor returns
+                // non-live streams as data:application/dash+xml;base64,...
+                // so recognise the embedded mime type and let the
+                // delegate's DataSchemeDataSource serve it as DASH.
+                if ("data".equalsIgnoreCase(uri.getScheme())) {
+                    String part = uri.getSchemeSpecificPart();
+                    String embedded = part == null ? "" : part.split("[;,]", 2)[0]
+                            .trim().toLowerCase(Locale.ROOT);
+                    return switch (embedded) {
+                        case "application/dash+xml" -> MimeTypes.APPLICATION_MPD;
+                        case "application/vnd.apple.mpegurl", "application/x-mpegurl",
+                                "audio/mpegurl", "audio/x-mpegurl",
+                                "application/mpegurl" -> MimeTypes.APPLICATION_M3U8;
+                        case "application/vnd.ms-sstr+xml" -> MimeTypes.APPLICATION_SS;
+                        default -> null;
+                    };
+                }
+                return null;
+            }
             String path = uri.getPath();
             if (path != null) {
                 String lowerPath = path.toLowerCase(Locale.ROOT);
@@ -271,6 +294,7 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
 
         @Nullable
         private static String loopbackMimeType(Uri uri) {
+            if (!uri.isHierarchical()) return null;
             String type = uri.getQueryParameter("type");
             if (type != null) {
                 return switch (type.toLowerCase(Locale.ROOT)) {

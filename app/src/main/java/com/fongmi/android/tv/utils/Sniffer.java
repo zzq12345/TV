@@ -59,7 +59,7 @@ public class Sniffer {
     }
 
     private static Rule getRule(Uri uri) {
-        if (uri.getHost() == null) return Rule.empty();
+        if (!uri.isHierarchical() || uri.getHost() == null) return Rule.empty();
         String hosts = TextUtils.join(",", Arrays.asList(UriUtil.host(uri), UriUtil.host(uri.getQueryParameter("url"))));
         for (Rule rule : RuleConfig.get().getRules()) for (String host : rule.getHosts()) if (Util.containOrMatch(hosts, host)) return rule;
         return Rule.empty();
