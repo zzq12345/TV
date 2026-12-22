@@ -244,7 +244,16 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
                 case "application/dash+xml" -> MimeTypes.APPLICATION_MPD;
                 case "application/vnd.ms-sstr+xml" -> MimeTypes.APPLICATION_SS;
                 case "application/octet-stream", "binary/octet-stream", "" -> null;
-                default -> type.contains("/") ? type : null;
+                // Only known media types may short-circuit the byte
+                // sniffing below. Servers/CDNs often label playlists
+                // text/html or text/plain; returning that as the mime
+                // type sends an HLS URL to the progressive extractor
+                // and playback fails for every such site.
+                case "video/mp4", "video/x-matroska", "video/webm",
+                        "video/mp2t", "video/x-flv", "video/quicktime",
+                        "audio/mpeg", "audio/mp4", "audio/aac",
+                        "audio/ogg", "audio/flac" -> type;
+                default -> null;
             };
         }
 

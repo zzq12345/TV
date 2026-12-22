@@ -1037,23 +1037,30 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
     }
 
     private static void bindPlayerOutput(PlayerView playerView, Player player, int render) {
-        // Degraded: the public PlayerView has no setRender; the
-        // private fork created the SurfaceView/TextureView for the
-        // render preference inside the view (the playback layouts use
-        // surface_type="none", so the public view has no video
-        // surface of its own). Approximate it app-side: create the
-        // surface view, insert it at the bottom of the PlayerView
-        // content frame so aspect-ratio/resize handling still
-        // applies, and bind it through the public Player interface.
-        // PlayerView.getVideoSurfaceView() still returns null, so
-        // callers that probe it (ExoCommand video transform, disc
-        // menu touch) stay unavailable as already degraded.
-        if (playerView.getVideoSurfaceView() != null) {
+        // The public PlayerView has no setRender (the private fork
+        // switched SurfaceView/TextureView inside the view). The
+        // playback layouts now declare surface_type="surface_view"
+        // instead of "none", so for the default Surface render the
+        // PlayerView owns the video surface and setPlayer() binds it
+        // (including shutter/aspect handling) exactly as upstream
+        // media3 intends. The previous app-side surface inserted at
+        // content-frame index 0 sat below the opaque shutter and
+        // outside PlayerView's surface lifecycle, which left
+        // duration/audio running with a black picture on device.
+        boolean texture = render == OutputSetting.RENDER_TEXTURE;
+        View ownSurface = playerView.getVideoSurfaceView();
+        if (!texture && ownSurface != null) {
+            View manual = VIDEO_SURFACES.remove(playerView);
+            if (manual != null && manual.getParent() instanceof ViewGroup parent) parent.removeView(manual);
+            ownSurface.setVisibility(View.VISIBLE);
             playerView.setPlayer(player);
             return;
         }
+        // Texture render (or a layout without its own surface):
+        // hide the PlayerView surface and bind an app-side
+        // TextureView/SurfaceView through the public Player API.
+        if (ownSurface != null) ownSurface.setVisibility(View.GONE);
         Player previous = playerView.getPlayer();
-        boolean texture = render == OutputSetting.RENDER_TEXTURE;
         View surface = VIDEO_SURFACES.get(playerView);
         if (surface != null && (surface instanceof TextureView) != texture) {
             clearVideoSurface(playerView);
