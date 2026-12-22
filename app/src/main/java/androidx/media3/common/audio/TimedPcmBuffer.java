@@ -5,7 +5,7 @@ import androidx.media3.common.audio.AudioProcessor.AudioFormat;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
-import java.util.function.LongConsumer;
+import androidx.media3.common.util.TimestampConsumer;
 
 /**
  * Compatibility shim: bounded queue of timestamped PCM chunks feeding
@@ -32,7 +32,7 @@ public final class TimedPcmBuffer {
     private final ArrayDeque<Chunk> chunks = new ArrayDeque<>();
     private int bufferedBytes;
     private boolean overflowed;
-    private LongConsumer inputListener;
+    private TimestampConsumer inputListener;
 
     public TimedPcmBuffer(Object token) {
         this.token = token;
@@ -52,7 +52,7 @@ public final class TimedPcmBuffer {
         long startUs = baseTimeUs + framePosition * C.MICROS_PER_SECOND / format.sampleRate;
         long frames = length / format.bytesPerFrame;
         long endUs = startUs + frames * C.MICROS_PER_SECOND / format.sampleRate;
-        LongConsumer listener;
+        TimestampConsumer listener;
         long firstEndUs;
         synchronized (this) {
             chunks.addLast(new Chunk(copy, startUs, endUs));
@@ -87,11 +87,11 @@ public final class TimedPcmBuffer {
      * Registers the single input listener, notified (outside the lock)
      * with the oldest chunk's end time whenever PCM is offered.
      */
-    public synchronized void setInputListener(LongConsumer listener) {
+    public synchronized void setInputListener(TimestampConsumer listener) {
         inputListener = listener;
     }
 
-    public synchronized void clearInputListener(LongConsumer listener) {
+    public synchronized void clearInputListener(TimestampConsumer listener) {
         if (inputListener == listener) inputListener = null;
     }
 

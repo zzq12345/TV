@@ -1,7 +1,10 @@
 package androidx.media3.common.text;
 
+import androidx.media3.common.C;
+
 import java.util.List;
 import java.util.Objects;
+import java.util.function.Predicate;
 
 /**
  * Compatibility shim: extracted subtitle content for one selected track.
@@ -79,6 +82,45 @@ public final class SubtitleContent {
         public String toString() {
             return "Entry{startTimeUs=" + startTimeUs + ", endTimeUs=" + endTimeUs
                     + ", image=" + image + ", text=" + text + '}';
+        }
+    }
+
+    /**
+     * Index of the entry showing {@code text} at
+     * {@code positionUs} (5.9.8), or {@link C#INDEX_UNSET}. An
+     * entry containing the position with matching text wins;
+     * otherwise the latest matching entry starting at or before
+     * the position is used, so a cue that just ended still
+     * resolves to its dialogue context.
+     */
+    public int getCurrentTextIndex(long positionUs, String text) {
+        if (text == null || text.isEmpty()) return C.INDEX_UNSET;
+        int latestMatch = C.INDEX_UNSET;
+        for (int i = 0; i < entries.size(); i++) {
+            Entry entry = entries.get(i);
+            if (entry.image || !text.equals(entry.text)) continue;
+            boolean contains = entry.startTimeUs <= positionUs
+                    && (entry.endTimeUs == C.TIME_UNSET || positionUs < entry.endTimeUs);
+            if (contains) return i;
+            if (entry.startTimeUs <= positionUs) latestMatch = i;
+        }
+        return latestMatch;
+    }
+
+    /**
+     * Visits indices of text entries starting in
+     * ({@code positionUs}, {@code deadlineUs}] in order (5.9.8);
+     * the visitor returns false to stop early. Bitmap and empty
+     * entries are skipped.
+     */
+    public void visitUpcomingTextIndices(long positionUs, long deadlineUs,
+                                         Predicate<Integer> visitor) {
+        for (int i = 0; i < entries.size(); i++) {
+            Entry entry = entries.get(i);
+            if (entry.startTimeUs <= positionUs) continue;
+            if (entry.startTimeUs > deadlineUs) break;
+            if (entry.image || entry.text.isEmpty()) continue;
+            if (!visitor.test(i)) return;
         }
     }
 

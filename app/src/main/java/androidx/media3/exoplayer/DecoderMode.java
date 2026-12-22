@@ -1,6 +1,9 @@
 package androidx.media3.exoplayer;
 
 import androidx.annotation.Nullable;
+import androidx.media3.common.C;
+
+import java.util.List;
 
 /**
  * Compatibility shim: Exo-side decoder mode, mirroring
@@ -12,6 +15,17 @@ public enum DecoderMode {
     HARDWARE,
     SOFTWARE,
     FFMPEG;
+
+    /**
+     * Modes supported for a track type (5.9.8): audio and video
+     * support every mode in this build, other types none.
+     */
+    public static List<androidx.media3.common.DecoderMode> getSupportedModes(
+            @C.TrackType int trackType) {
+        return trackType == C.TRACK_TYPE_AUDIO || trackType == C.TRACK_TYPE_VIDEO
+                ? List.of(androidx.media3.common.DecoderMode.values())
+                : List.of();
+    }
 
     public static DecoderMode fromCommonDecoderMode(
             @Nullable androidx.media3.common.DecoderMode mode) {

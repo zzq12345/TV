@@ -100,6 +100,16 @@ public final class TimeshiftTimeline extends Timeline {
         return windowStartMs + clamp(positionMs, 0, durationMs);
     }
 
+    /** Window start epoch ms, or {@link C#TIME_UNSET} before the first update. */
+    synchronized long getWindowStartMs() {
+        return windowStartMs;
+    }
+
+    /** Epoch ms the replay source was resolved to, or {@link C#TIME_UNSET} at the live edge. */
+    synchronized long getReplayEpochMs() {
+        return replayEpochMs;
+    }
+
     /**
      * Projects this timeline into a media-session player state: one
      * seekable dynamic item whose duration/position follow the window.

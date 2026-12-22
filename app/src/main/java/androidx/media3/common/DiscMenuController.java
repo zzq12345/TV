@@ -41,6 +41,17 @@ public interface DiscMenuController {
     /** Sends a navigation action ("up"/"down"/"left"/"right"/"select"/"prev"). */
     boolean sendAction(String action);
 
+    /**
+     * True when a disc menu exists for the current media and an
+     * open request is worth attempting. Added for the 5.9.8
+     * DiscMenuKeyDispatcher, which must not consume menu keys (or
+     * surface an unavailable message) for non-disc playback.
+     * Defaults to false: degraded controllers have no menu.
+     */
+    default boolean isAvailable() {
+        return false;
+    }
+
     /** True while the disc menu is open and consuming navigation keys. */
     boolean isActive();
 

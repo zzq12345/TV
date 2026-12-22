@@ -8,6 +8,7 @@ import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.cache.Cache;
 import androidx.media3.datasource.cache.CacheDataSource;
+import androidx.media3.datasource.cache.CacheKeyFactory;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.RenderersFactory;
 import androidx.media3.exoplayer.dash.offline.DashDownloader;
@@ -43,6 +44,7 @@ public final class DiskPreloadManager {
     private final Cache cache;
     private final DataSource.Factory upstreamDataSourceFactory;
     @Nullable private final PriorityTaskManager priorityTaskManager;
+    @Nullable private final CacheKeyFactory cacheKeyFactory;
     @Nullable private Downloader downloader;
     @Nullable private ExecutorService executor;
     @Nullable private String activeUri;
@@ -51,13 +53,42 @@ public final class DiskPreloadManager {
         this.cache = builder.cache;
         this.upstreamDataSourceFactory = builder.upstreamDataSourceFactory;
         this.priorityTaskManager = builder.priorityTaskManager;
+        this.cacheKeyFactory = builder.cacheKeyFactory;
+    }
+
+    /**
+     * Whether disk preload can start for this item (5.9.8): a local
+     * http(s) item, or a {@code proxy://} item when {@code proxy}
+     * says the upstream factory resolves the proxy scheme. DRM
+     * items are excluded; the downloaders cannot fetch encrypted
+     * segments usefully.
+     */
+    public static boolean canStart(MediaItem mediaItem, boolean proxy) {
+        if (mediaItem == null || mediaItem.localConfiguration == null) return false;
+        if (mediaItem.localConfiguration.drmConfiguration != null) return false;
+        String scheme = mediaItem.localConfiguration.uri.getScheme();
+        return "http".equals(scheme) || "https".equals(scheme)
+                || proxy && "proxy".equals(scheme);
     }
 
     public synchronized void start(ExoPlayer player, MediaItem mediaItem, Options options) {
-        if (mediaItem.localConfiguration == null) return;
+        startInternal(player, mediaItem, options, false);
+    }
+
+    /**
+     * Starts preload for a {@code proxy://} item whose manifest is
+     * reached through the upstream factory's proxy resolution
+     * (5.9.8). Otherwise identical to {@link #start}.
+     */
+    public synchronized void startFromPlaybackManifest(ExoPlayer player, MediaItem mediaItem,
+                                                       Options options) {
+        startInternal(player, mediaItem, options, true);
+    }
+
+    private synchronized void startInternal(ExoPlayer player, MediaItem mediaItem,
+                                            Options options, boolean proxy) {
+        if (!canStart(mediaItem, proxy)) return;
         String uri = mediaItem.localConfiguration.uri.toString();
-        String scheme = mediaItem.localConfiguration.uri.getScheme();
-        if (!"http".equals(scheme) && !"https".equals(scheme)) return;
         if (uri.equals(activeUri) && downloader != null) return;
         stopLocked();
         long playerDurationMs = player.getDuration();
@@ -119,6 +150,9 @@ public final class DiskPreloadManager {
                 .setCache(cache)
                 .setUpstreamDataSourceFactory(upstreamDataSourceFactory)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR);
+        if (cacheKeyFactory != null) {
+            cacheDataSourceFactory.setCacheKeyFactory(cacheKeyFactory);
+        }
         int contentType = Util.inferContentTypeForUriAndMimeType(
                 mediaItem.localConfiguration.uri, mediaItem.localConfiguration.mimeType);
         try {
@@ -142,6 +176,7 @@ public final class DiskPreloadManager {
         private final DataSource.Factory upstreamDataSourceFactory;
         private final RenderersFactory renderersFactory;
         @Nullable private PriorityTaskManager priorityTaskManager;
+        @Nullable private CacheKeyFactory cacheKeyFactory;
 
         public Builder(Cache cache, DataSource.Factory upstreamDataSourceFactory,
                        RenderersFactory renderersFactory) {
@@ -152,6 +187,15 @@ public final class DiskPreloadManager {
 
         public Builder setPriorityTaskManager(PriorityTaskManager priorityTaskManager) {
             this.priorityTaskManager = priorityTaskManager;
+            return this;
+        }
+
+        /**
+         * Cache key factory for preloaded data (5.9.8); must match
+         * playback's factory for preloads to be cache hits.
+         */
+        public Builder setCacheKeyFactory(CacheKeyFactory cacheKeyFactory) {
+            this.cacheKeyFactory = cacheKeyFactory;
             return this;
         }
 

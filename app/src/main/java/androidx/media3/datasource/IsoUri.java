@@ -4,6 +4,7 @@ import android.net.Uri;
 
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
+import androidx.media3.common.MediaEdition;
 
 /**
  * Compatibility shim: carries a selected ISO edition index on a media URI.
@@ -30,6 +31,14 @@ public final class IsoUri {
         String fragment = withoutEditionIndex(uri).getFragment();
         String encoded = FRAGMENT_KEY + editionIndex;
         return uri.buildUpon().fragment(fragment == null || fragment.isEmpty() ? encoded : fragment + "&" + encoded).build();
+    }
+
+    /**
+     * Returns {@code uri} with the selected edition recorded
+     * (5.9.8), or unchanged when {@code edition} is null.
+     */
+    public static Uri withEditionSelection(Uri uri, @Nullable MediaEdition edition) {
+        return edition == null ? uri : withEditionIndex(uri, edition.index);
     }
 
     /** Returns the edition index recorded by {@link #withEditionIndex}, or {@link C#INDEX_UNSET}. */

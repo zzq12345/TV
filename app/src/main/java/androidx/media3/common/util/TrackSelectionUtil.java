@@ -63,6 +63,47 @@ public final class TrackSelectionUtil {
         return true;
     }
 
+    /**
+     * The first selected track of the given type as a single-track
+     * override, or null when none is selected (5.9.8).
+     */
+    @Nullable
+    public static TrackSelectionOverride getFirstSelectedTrack(Tracks tracks, int trackType) {
+        for (Tracks.Group group : tracks.getGroups()) {
+            if (group.getType() != trackType) continue;
+            for (int i = 0; i < group.length; i++) {
+                if (group.isTrackSelected(i)) {
+                    return new TrackSelectionOverride(group.getMediaTrackGroup(), i);
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Applies a track selection override and enables its track type
+     * (5.9.8). Returns false for a null selection.
+     */
+    public static boolean setTrackSelectionOverride(
+            Player player, @Nullable TrackSelectionOverride selection) {
+        if (selection == null) return false;
+        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .setTrackTypeDisabled(selection.getType(), false)
+                .setOverrideForType(selection)
+                .build());
+        return true;
+    }
+
+    /** Clears all track overrides and re-enables every track type (5.9.8). */
+    public static void resetTrackSelections(Player player) {
+        TrackSelectionParameters parameters = player.getTrackSelectionParameters();
+        TrackSelectionParameters.Builder builder = parameters.buildUpon().clearOverrides();
+        for (int trackType : parameters.disabledTrackTypes) {
+            builder.setTrackTypeDisabled(trackType, false);
+        }
+        player.setTrackSelectionParameters(builder.build());
+    }
+
     private static boolean cycle(Player player, int trackType, @Nullable List<String> trackIds,
                                  boolean forward, boolean includeDisabled) {
         List<Candidate> candidates = candidates(player.getCurrentTracks(), trackType, trackIds);

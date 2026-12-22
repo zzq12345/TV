@@ -29,6 +29,23 @@ public final class Pcm16MonoConverter {
     /** Fractional read position within {@link #pending}, in input frames. */
     private double position;
 
+    /**
+     * Downmixes {@code frameCount} frames of little-endian PCM16
+     * from {@code pcm} (read from its current position) into
+     * normalized mono floats in {@code out} (5.9.8).
+     */
+    public static void mixToFloat(ByteBuffer pcm, int channels, float[] out, int frameCount) {
+        ByteBuffer buffer = pcm.duplicate().order(ByteOrder.LITTLE_ENDIAN);
+        int frames = Math.min(frameCount, out.length);
+        for (int frame = 0; frame < frames; frame++) {
+            int sum = 0;
+            for (int channel = 0; channel < channels; channel++) {
+                sum += buffer.remaining() >= Short.BYTES ? buffer.getShort() : 0;
+            }
+            out[frame] = channels > 0 ? sum / (channels * 32768f) : 0f;
+        }
+    }
+
     public Pcm16MonoConverter(AudioFormat format, int targetSampleRate) {
         this.format = format;
         this.targetSampleRate = targetSampleRate;

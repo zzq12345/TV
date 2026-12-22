@@ -123,6 +123,39 @@ public final class LibassSubtitleController implements AutoCloseable {
         return secondaryAutoSelectionEnabled;
     }
 
+    /**
+     * Sets the secondary selection together with its auto-selection
+     * mode (5.9.8). An explicit selection is kept even when auto
+     * selection is off (restore path).
+     */
+    public synchronized void setSecondaryTextTrackSelection(
+            boolean autoSelectionEnabled, @Nullable TrackSelectionOverride selection) {
+        setSecondaryTextTrackAutoSelectionEnabled(autoSelectionEnabled);
+        setSecondaryTextTrackSelectionOverride(selection);
+    }
+
+    /**
+     * Applies a primary text selection to the player (5.9.8). When
+     * the selection was the requested secondary, it is promoted:
+     * the secondary request is cleared and the result reports the
+     * promoted selection so the caller can persist the swap. An
+     * empty-track selection disables text tracks.
+     */
+    public synchronized androidx.media3.common.text.SubtitleSelection.PrimaryResult
+            applyPrimaryTextTrackSelectionOverride(@Nullable TrackSelectionOverride selection) {
+        if (closed || selection == null) {
+            return androidx.media3.common.text.SubtitleSelection.PrimaryResult.NOT_APPLIED;
+        }
+        TrackSelectionOverride promoted = selection.equals(requestedSecondarySelection)
+                ? selection : null;
+        if (promoted != null) setSecondaryTextTrackSelectionOverride(null);
+        player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, selection.trackIndices.isEmpty())
+                .setOverrideForType(selection)
+                .build());
+        return new androidx.media3.common.text.SubtitleSelection.PrimaryResult(true, promoted);
+    }
+
     public SubtitleSelectionState getSubtitleSelectionState() {
         List<TrackSelectionOverride> selected = new ArrayList<>();
         List<TrackSelectionOverride> candidates = new ArrayList<>();

@@ -26,22 +26,8 @@
 # Kotlin
 -keep class kotlin.** { *; }
 
-# JUPnP
--dontwarn org.jupnp.**
--keep class org.jupnp.** { *; }
-
 # Nano
 -keep class fi.iki.elonen.** { *; }
-
-# NewPipeExtractor
--keep class org.mozilla.javascript.** { *; }
--keep class org.mozilla.classfile.ClassFileWriter
--keep class org.schabi.newpipe.extractor.timeago.patterns.** { *; }
--keep class org.schabi.newpipe.extractor.services.youtube.protos.** { *; }
--dontwarn org.mozilla.javascript.JavaToJSONConverters
--dontwarn org.mozilla.javascript.tools.**
--dontwarn javax.script.**
--dontwarn jdk.dynalink.**
 
 # Sardine
 -keep class com.thegrizzlylabs.sardineandroid.** { *; }

@@ -66,6 +66,32 @@ public final class TrackSelectionRestorer {
         pending.clear();
     }
 
+    /**
+     * Resolves a saved primary selection against current tracks
+     * (5.9.8), with the 5.9.3 TrackUtil semantics: a found
+     * selection is applied as-is when it was selected, or as an
+     * explicit empty override when it was not; a missing selected
+     * track stays unresolved (null, retry on later track changes);
+     * a missing unselected text track resolves to an explicit
+     * empty override so subtitles stay off.
+     */
+    @Nullable
+    public static TrackSelectionOverride resolvePrimaryOverride(
+            Tracks tracks, int trackType, boolean selected,
+            @Nullable TrackSelectionOverride found) {
+        if (found != null) {
+            return selected ? found
+                    : new TrackSelectionOverride(found.mediaTrackGroup, List.of());
+        }
+        if (selected || trackType != C.TRACK_TYPE_TEXT) return null;
+        for (Tracks.Group group : tracks.getGroups()) {
+            if (group.getType() == C.TRACK_TYPE_TEXT) {
+                return new TrackSelectionOverride(group.getMediaTrackGroup(), List.of());
+            }
+        }
+        return null;
+    }
+
     private void apply(Player player, Tracks tracks,
                        Consumer<TrackSelectionOverride> secondaryConsumer) {
         if (tracks.isEmpty()) return;

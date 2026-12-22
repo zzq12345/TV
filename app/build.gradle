@@ -20,8 +20,8 @@ android {
         applicationId "com.fongmi.android.tv"
         minSdk libs.versions.minSdk.get().toInteger()
         targetSdk libs.versions.targetSdk.get().toInteger()
-        versionCode 593
-        versionName "5.9.3"
+        versionCode 598
+        versionName "5.9.8"
         manifestPlaceholders.runtimeCatalog = providers.gradleProperty('tvRuntimeCatalog').getOrElse('https://github.com/FongMi/Release/releases/download/module/catalog.json')
         javaCompileOptions {
             annotationProcessorOptions {
@@ -33,12 +33,8 @@ android {
     flavorDimensions = ["device"]
 
     productFlavors {
-        leanback {
-            dimension "device"
-        }
-        mobile {
-            dimension "device"
-        }
+        create('leanback')
+        create('mobile')
     }
 
     splits {
@@ -80,6 +76,8 @@ android {
         exclude group: 'stax', module: 'stax-api'
         exclude group: 'xpp3', module: 'xpp3'
         exclude group: 'com.android.support'
+        exclude group: 'org.jupnp', module: 'org.jupnp.transport.jetty9'
+        exclude group: 'org.jupnp', module: 'org.jupnp.transport.javax.servlet'
         resolutionStrategy {
             force libs.okhttp
         }
@@ -88,6 +86,10 @@ android {
     lint {
         disable 'UnsafeOptInUsageError'
         disable 'ExpiredTargetSdkVersion'
+    }
+
+    testOptions {
+        unitTests.includeAndroidResources = true
     }
 
     compileOptions {
@@ -146,13 +148,13 @@ dependencies {
     implementation libs.customactivityoncrash
     implementation libs.eventbus
     implementation libs.flexbox
+    implementation libs.httpcore5
     implementation libs.rtmp.client
     implementation libs.lottie
     implementation libs.material
     implementation libs.materialdesigncolors
     implementation libs.jsoup
     implementation libs.nanohttpd
-    implementation libs.newpipeextractor
     implementation libs.permissionx
     implementation libs.protobuf.javalite
     implementation libs.simple.xml
@@ -164,7 +166,12 @@ dependencies {
     annotationProcessor libs.room.compiler
     annotationProcessor libs.eventbus.annotation.processor
     annotationProcessor libs.glide.compiler
+    implementation libs.webkit
     coreLibraryDesugaring libs.desugar
+    testImplementation libs.test.junit
+    testImplementation libs.test.mockito
+    testImplementation libs.test.mockwebserver
+    testImplementation libs.test.robolectric
 }
 
 if (file('test.gradle').isFile()) apply from: 'test.gradle'

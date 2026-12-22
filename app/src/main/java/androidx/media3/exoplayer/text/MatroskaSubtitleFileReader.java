@@ -166,6 +166,25 @@ public final class MatroskaSubtitleFileReader {
         return "S_TEXT/ASS".equals(codec) || "S_TEXT/SSA".equals(codec);
     }
 
+    /**
+     * Reads an embedded bitmap subtitle track as presentations
+     * (5.9.8). Degraded: this build has no PGS/DVB/VobSub bitmap
+     * decoder, so embedded bitmap OCR fails with a clear error;
+     * live bitmap OCR through player cue output is unaffected.
+     */
+    public static void readBitmap(Uri uri, int trackNumber, String mimeType,
+                                  PresentationConsumer consumer) throws IOException {
+        throw new IOException("Bitmap subtitle extraction is not supported in this build: "
+                + mimeType);
+    }
+
+    /** Whether the mime type is a bitmap subtitle format (5.9.8). */
+    public static boolean supportsBitmapMimeType(String mimeType) {
+        return androidx.media3.common.MimeTypes.APPLICATION_PGS.equals(mimeType)
+                || androidx.media3.common.MimeTypes.APPLICATION_DVBSUBS.equals(mimeType)
+                || androidx.media3.common.MimeTypes.APPLICATION_VOBSUB.equals(mimeType);
+    }
+
     private static boolean isBitmapCodec(String codec) {
         return "S_HDMV/PGS".equals(codec) || "S_DVBSUB".equals(codec) || "S_VOBSUB".equals(codec);
     }
