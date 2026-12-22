@@ -201,8 +201,10 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
         return new ContentTypeResolvingMediaSource.Factory(factory, dataSourceFactory);
     }
 
-    public static MediaSource.Factory createAudioClipSourceFactory(DataSource.Factory dataSource, @Nullable MatroskaExtractor.CueIndex cueIndex) {
-        var extractors = createDefaultExtractorsFactory().setMatroskaCueIndex(cueIndex);
+    public static MediaSource.Factory createAudioClipSourceFactory(DataSource.Factory dataSource) {
+        // Degraded: no shared Matroska cue index (private API absent
+        // from public media3); the extractor reads cues itself.
+        var extractors = createDefaultExtractorsFactory();
         return new ContentTypeResolvingMediaSource.Factory(new DefaultMediaSourceFactory(dataSource, extractors), dataSource);
     }
 

@@ -5,7 +5,7 @@ import android.content.Context;
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
-import androidx.media3.common.MediaTrackGroup;
+import androidx.media3.common.TrackGroup;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.exoplayer.ExoPlaybackException;
@@ -149,7 +149,7 @@ public final class SecondaryTextTrackSelector extends DefaultTrackSelector {
         Format primaryFormat = primary.getFormat(0);
         FixedTrackSelection fallback = null;
         for (int i = 0; i < textGroups.length; i++) {
-            MediaTrackGroup group = textGroups.get(i);
+            TrackGroup group = textGroups.get(i);
             for (int j = 0; j < group.length; j++) {
                 if (group == primary.getTrackGroup() && j == primary.getIndexInTrackGroup(0)) continue;
                 Format format = group.getFormat(j);

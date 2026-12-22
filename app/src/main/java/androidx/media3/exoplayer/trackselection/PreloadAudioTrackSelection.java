@@ -5,7 +5,7 @@ import android.content.Context;
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
-import androidx.media3.common.MediaTrackGroup;
+import androidx.media3.common.TrackGroup;
 import androidx.media3.common.Timeline;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
@@ -122,14 +122,14 @@ public final class PreloadAudioTrackSelection {
 
     private static Tracks buildTracks(TrackGroupArray[] rendererTrackGroupArrays) {
         List<Tracks.Group> groups = new ArrayList<>();
-        List<MediaTrackGroup> seen = new ArrayList<>();
+        List<TrackGroup> seen = new ArrayList<>();
         for (TrackGroupArray array : rendererTrackGroupArrays) {
             for (int i = 0; i < array.length; i++) {
-                MediaTrackGroup group = array.get(i);
+                TrackGroup group = array.get(i);
                 // The same group is offered to every renderer of its
                 // type; list it once so ordinal matching stays correct.
                 boolean duplicate = false;
-                for (MediaTrackGroup existing : seen) {
+                for (TrackGroup existing : seen) {
                     if (existing == group) {
                         duplicate = true;
                         break;

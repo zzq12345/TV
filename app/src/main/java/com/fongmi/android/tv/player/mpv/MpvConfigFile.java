@@ -3,7 +3,6 @@ package com.fongmi.android.tv.player.mpv;
 import android.net.Uri;
 
 import androidx.annotation.Nullable;
-import androidx.media3.mpvplayer.MpvConfigFileInspector;
 
 import com.github.catvod.utils.Path;
 
@@ -34,7 +33,27 @@ public final class MpvConfigFile {
 
     @Nullable
     public static File getSubtitleFontsDirectory() {
-        return new MpvConfigFileInspector(Path.mpv()).readSubtitleFontsDirectory();
+        // App-side replacement for the private MpvConfigFileInspector
+        // absent from the NewTV2 AAR: parse sub-fonts-dir from
+        // mpv.conf (last assignment wins, as in mpv), resolving
+        // relative paths against the mpv config directory.
+        String content = read();
+        if (content == null) return null;
+        String value = null;
+        for (String line : content.split("\\R")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith("#") || trimmed.startsWith("[")) continue;
+            int equals = trimmed.indexOf('=');
+            if (equals <= 0) continue;
+            if (!"sub-fonts-dir".equals(trimmed.substring(0, equals).trim())) continue;
+            value = trimmed.substring(equals + 1).trim();
+        }
+        if (value == null || value.isEmpty()) return null;
+        if (value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
+            value = value.substring(1, value.length() - 1);
+        }
+        File directory = new File(value);
+        return directory.isAbsolute() ? directory : new File(Path.mpv(), value);
     }
 
     public static boolean write(String content) {

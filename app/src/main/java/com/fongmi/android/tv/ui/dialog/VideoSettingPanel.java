@@ -9,7 +9,7 @@ import androidx.annotation.Nullable;
 import androidx.media3.common.DolbyVisionOutputPolicy;
 import androidx.media3.common.Player;
 import androidx.media3.mpvplayer.MpvPlayer;
-import androidx.media3.mpvplayer.MpvPlayer.VideoOutputOption;
+import com.fongmi.android.tv.player.mpv.MpvVideoOutputOption;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.DialogVideoSettingBinding;
@@ -183,8 +183,8 @@ final class VideoSettingPanel implements Player.Listener {
     }
 
     private void updateMpvOutput() {
-        Boolean gpuNext = player.getPendingMpvVideoOutput(eventSource, VideoOutputOption.GPU_NEXT);
-        Boolean vulkan = player.getPendingMpvVideoOutput(eventSource, VideoOutputOption.VULKAN);
+        Boolean gpuNext = player.getPendingMpvVideoOutput(eventSource, MpvVideoOutputOption.GPU_NEXT);
+        Boolean vulkan = player.getPendingMpvVideoOutput(eventSource, MpvVideoOutputOption.VULKAN);
         boolean switchingOutput = gpuNext != null || vulkan != null;
         boolean motionPending = !switchingOutput && isMpvMotionPending();
         boolean pending = switchingOutput || motionPending;
@@ -206,15 +206,18 @@ final class VideoSettingPanel implements Player.Listener {
     }
 
     private boolean isMpvOutputAvailable() {
-        return !player.isReleased() && eventSource instanceof MpvPlayer mpv && mpv.canSetVideoOutput() && !MpvUtil.isMotionEnabled();
+        // Degraded: runtime mpv video-output switching needs the private
+        // MpvPlayer.VideoOutputOption API, absent from the NewTV2 AAR.
+        // Hide the section instead of offering switches that cannot apply.
+        return false;
     }
 
     private boolean canChangeMpvOutput() {
-        return !player.isReleased() && eventSource instanceof MpvPlayer mpv && mpv.canSetVideoOutputOption() && !MpvUtil.isMotionEnabled();
+        return false;
     }
 
     private boolean isMpvGpuOutputPending() {
-        return player.getPendingMpvVideoOutput(eventSource, VideoOutputOption.GPU_NEXT) != null || player.getPendingMpvVideoOutput(eventSource, VideoOutputOption.VULKAN) != null;
+        return player.getPendingMpvVideoOutput(eventSource, MpvVideoOutputOption.GPU_NEXT) != null || player.getPendingMpvVideoOutput(eventSource, MpvVideoOutputOption.VULKAN) != null;
     }
 
     private boolean isMpvMotionPending() {
@@ -226,14 +229,14 @@ final class VideoSettingPanel implements Player.Listener {
     }
 
     private void onMpvGpuNextClicked(View view) {
-        setMpvVideoOutput(VideoOutputOption.GPU_NEXT, binding.mpvOutput.mpvGpuNext.isChecked());
+        setMpvVideoOutput(MpvVideoOutputOption.GPU_NEXT, binding.mpvOutput.mpvGpuNext.isChecked());
     }
 
     private void onMpvVulkanClicked(View view) {
-        setMpvVideoOutput(VideoOutputOption.VULKAN, binding.mpvOutput.mpvVulkan.isChecked());
+        setMpvVideoOutput(MpvVideoOutputOption.VULKAN, binding.mpvOutput.mpvVulkan.isChecked());
     }
 
-    private void setMpvVideoOutput(VideoOutputOption option, boolean enabled) {
+    private void setMpvVideoOutput(MpvVideoOutputOption option, boolean enabled) {
         if (!canChangeMpvOutput() || player.getPendingMpvVideoOutput(eventSource, option) != null) {
             updateMpvOutput();
             return;

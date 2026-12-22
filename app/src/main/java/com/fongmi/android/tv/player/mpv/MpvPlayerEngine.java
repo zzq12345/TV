@@ -22,10 +22,7 @@ import androidx.media3.common.text.SubtitleSelectionState;
 import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.NullableType;
 import androidx.media3.exoplayer.text.SubtitleTrackInfo;
-import androidx.media3.mpvplayer.MpvDecoderMode;
-import androidx.media3.mpvplayer.MpvEdl;
 import androidx.media3.mpvplayer.MpvPlayer;
-import androidx.media3.mpvplayer.MpvPlayer.VideoOutputOption;
 import androidx.media3.mpvplayer.MpvPlayerConfig;
 
 import com.fongmi.android.tv.App;
@@ -41,6 +38,7 @@ import com.fongmi.android.tv.player.media.MediaItemFactory;
 import com.fongmi.android.tv.player.media.PlaySpec;
 import com.fongmi.android.tv.server.LogSession;
 import com.fongmi.android.tv.setting.OutputSetting;
+import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.setting.SubtitleSetting;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
@@ -135,26 +133,19 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     }
 
     @Nullable
-    public Boolean getPendingVideoOutput(VideoOutputOption option) {
-        return player.getPendingVideoOutput(option);
+    public Boolean getPendingVideoOutput(MpvVideoOutputOption option) {
+        // Degraded: the NewTV2 mpv AAR has no VideoOutputOption /
+        // runtime video-output switching, so nothing is ever pending.
+        return null;
     }
 
-    public ListenableFuture<Void> setVideoOutput(VideoOutputOption option, boolean enabled) {
-        return Futures.transform(player.setVideoOutput(option, enabled), result -> {
-            onVideoOutputApplied(option, enabled);
-            return null;
-        }, MoreExecutors.directExecutor());
-    }
-
-    private void onVideoOutputApplied(VideoOutputOption option, boolean enabled) {
-        if (option == VideoOutputOption.GPU_NEXT) {
-            gpuNext = enabled;
-            OutputSetting.putMpvGpuNext(gpuNext);
-        } else {
-            vulkan = enabled;
-            OutputSetting.putMpvVulkan(vulkan);
-        }
-        effect.applyVideoEffect();
+    public ListenableFuture<Void> setVideoOutput(MpvVideoOutputOption option, boolean enabled) {
+        // Degraded: see getPendingVideoOutput. Cancelled so callers
+        // revert their switches without showing an error. The saved
+        // gpu-next/vulkan preferences still apply at engine build time
+        // through MpvUtil config, and needsRebuild() still detects
+        // preference changes made elsewhere.
+        return Futures.immediateCancelledFuture();
     }
 
     @Override
@@ -373,13 +364,19 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     @Nullable
     public DecoderMode getDecoderMode(@C.TrackType int trackType) {
         if (trackType != C.TRACK_TYPE_VIDEO) return null;
-        return player.getVideoDecoderMode().toCommonDecoderMode();
+        // Degraded: the NewTV2 mpv AAR has no MpvDecoderMode, so the
+        // mode cannot be pushed into the player at runtime. Report the
+        // saved preference; hwdec selection stays with mpv config.
+        return PlayerSetting.getDecoderMode(PlayerSetting.ENGINE_MPV, trackType);
     }
 
     @Override
     public void setDecoderMode(@C.TrackType int trackType, DecoderMode mode) {
         if (!getSupportedDecoderModes(trackType).contains(mode)) return;
-        player.setVideoDecoderMode(MpvDecoderMode.fromCommonDecoderMode(mode));
+        // Degraded: persist only (see getDecoderMode); the caller
+        // already saves through PlayerSetting, this keeps the engine
+        // contract without pretending the AAR applied it.
+        PlayerSetting.putDecoderMode(PlayerSetting.ENGINE_MPV, trackType, mode);
     }
 
     @Override
@@ -391,9 +388,18 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
         MediaItem item = MediaItemFactory.from(spec);
         List<ConcatenatingUrl.Segment> segments = ConcatenatingUrl.parse(item.localConfiguration.uri.toString());
         if (segments.isEmpty()) return item;
-        MpvEdl.Builder edl = new MpvEdl.Builder();
-        for (ConcatenatingUrl.Segment segment : segments) edl.addSegment(Uri.parse(segment.url()), segment.durationMs());
-        return item.buildUpon().setUri(edl.build()).build();
+        // mpv natively supports edl:// URIs; build one directly
+        // instead of the private MpvEdl builder absent from the AAR.
+        // Each segment uses the %byte-length% escaping form so URLs
+        // containing separators survive, with length in seconds.
+        StringBuilder edl = new StringBuilder("edl://");
+        for (int i = 0; i < segments.size(); i++) {
+            ConcatenatingUrl.Segment segment = segments.get(i);
+            if (i > 0) edl.append(';');
+            edl.append('%').append(segment.url().length()).append('%').append(segment.url());
+            edl.append(",length=").append(segment.durationMs() / 1000.0);
+        }
+        return item.buildUpon().setUri(Uri.parse(edl.toString())).build();
     }
 
     @Override

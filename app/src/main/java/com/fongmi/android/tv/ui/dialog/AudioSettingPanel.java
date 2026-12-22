@@ -13,7 +13,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.audio.AudioChannelMode;
 import androidx.media3.exoplayer.ExoPlayer;
-import androidx.media3.mpvplayer.MpvPlayer.AudioPassthroughChange;
+import com.fongmi.android.tv.player.AudioPassthroughChange;
 
 import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;

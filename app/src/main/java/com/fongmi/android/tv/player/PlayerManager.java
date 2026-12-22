@@ -33,8 +33,6 @@ import androidx.media3.exoplayer.iso.IsoDiscPreparation;
 import androidx.media3.exoplayer.text.SubtitleTrackInfo;
 import androidx.media3.exoplayer.text.SubtitleTrackInfo.LiveOutput;
 import androidx.media3.mpvplayer.MpvPlayer;
-import androidx.media3.mpvplayer.MpvPlayer.AudioPassthroughChange;
-import androidx.media3.mpvplayer.MpvPlayer.VideoOutputOption;
 import androidx.media3.transformer.AudioClipReader;
 import androidx.media3.ui.PlayerView;
 import androidx.media3.ui.danmaku.DanmakuConfig;
@@ -61,6 +59,7 @@ import com.fongmi.android.tv.player.media.ConcatenatingUrl;
 import com.fongmi.android.tv.player.media.MediaItemFactory;
 import com.fongmi.android.tv.player.media.PlaySpec;
 import com.fongmi.android.tv.player.mpv.MpvPlayerEngine;
+import com.fongmi.android.tv.player.mpv.MpvVideoOutputOption;
 import com.fongmi.android.tv.player.mpv.MpvScriptSession;
 import com.fongmi.android.tv.player.mpv.MpvScripts;
 import com.fongmi.android.tv.player.mpv.MpvUtil;
@@ -491,13 +490,13 @@ public class PlayerManager implements ParseCallback {
         restartCurrent();
     }
 
-    public ListenableFuture<Void> setMpvVideoOutput(@Nullable Player source, VideoOutputOption option, boolean enabled) {
+    public ListenableFuture<Void> setMpvVideoOutput(@Nullable Player source, MpvVideoOutputOption option, boolean enabled) {
         if (isReleased() || !(engine instanceof MpvPlayerEngine mpv) || mpv.getPlayer() != source) return Futures.immediateCancelledFuture();
         return mpv.setVideoOutput(option, enabled);
     }
 
     @Nullable
-    public Boolean getPendingMpvVideoOutput(@Nullable Player source, VideoOutputOption option) {
+    public Boolean getPendingMpvVideoOutput(@Nullable Player source, MpvVideoOutputOption option) {
         return engine instanceof MpvPlayerEngine mpv && mpv.getPlayer() == source ? mpv.getPendingVideoOutput(option) : null;
     }
 
@@ -518,7 +517,10 @@ public class PlayerManager implements ParseCallback {
 
     @Nullable
     public AudioPassthroughChange getAudioPassThroughChange(@Nullable Player source) {
-        return source instanceof MpvPlayer mpv && player == source ? mpv.getPendingAudioPassthroughChange() : null;
+        // Degraded: the NewTV2 mpv AAR has no AudioPassthroughChange /
+        // pending-change tracking, so no pending change is ever reported.
+        // setAudioPassThrough itself still applies through the engine.
+        return null;
     }
 
     public ListenableFuture<Void> setDolbyVisionOutputPolicy(@Nullable Player source, @DolbyVisionOutputPolicy.Mode int policy) {

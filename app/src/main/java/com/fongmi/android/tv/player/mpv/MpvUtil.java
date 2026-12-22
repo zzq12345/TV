@@ -11,7 +11,6 @@ import androidx.media3.datasource.cache.Cache;
 import androidx.media3.datasource.cache.CacheDataSource;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
 import androidx.media3.mpvplayer.MpvAndroidOptions;
-import androidx.media3.mpvplayer.MpvDecoderMode;
 import androidx.media3.mpvplayer.MpvPlayer;
 import androidx.media3.mpvplayer.MpvPlayerConfig;
 import androidx.media3.mpvplayer.MpvSubtitleOptions;
@@ -108,9 +107,12 @@ public final class MpvUtil {
     }
 
     static MpvPlayer buildPlayer(Player.Listener listener, MpvPlayerConfig config) {
-        MpvDecoderMode mode = MpvDecoderMode.fromCommonDecoderMode(PlayerSetting.getDecoderMode(PlayerSetting.ENGINE_MPV, C.TRACK_TYPE_VIDEO));
-        MpvPlayer player = new MpvPlayer.Builder(App.get()).setVideoDecoderMode(mode).setConfig(config).build();
-        player.setSubtitleContentLoader(new SubtitleFileContent());
+        // Degraded: the NewTV2 mpv AAR has no MpvDecoderMode /
+        // MpvSubtitleContentLoader, so neither the saved decoder mode
+        // nor the whole-track subtitle content loader can be handed
+        // to the player. mpv hwdec stays with mpv config; subtitle
+        // translation content still works on the Exo path.
+        MpvPlayer player = new MpvPlayer.Builder(App.get()).setConfig(config).build();
         player.setTrackSelectionParameters(TrackUtil.buildSelectionParameters(player.getTrackSelectionParameters().buildUpon()));
         player.addListener(listener);
         return player;

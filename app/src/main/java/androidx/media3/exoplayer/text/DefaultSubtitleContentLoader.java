@@ -11,6 +11,7 @@ import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.SubtitleContent;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
+import androidx.media3.extractor.text.CuesWithTiming;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
 import androidx.media3.extractor.text.SubtitleParser;
 
@@ -94,7 +95,7 @@ public final class DefaultSubtitleContentLoader {
         boolean[] truncated = {false};
         try {
             SubtitleParser parser = parserFactory.create(parseFormat);
-            parser.parse(data, 0, data.length, new SubtitleParser.OutputOptions(true, 0), cuesWithTiming -> {
+            parser.parse(data, 0, data.length, SubtitleParser.OutputOptions.allCues(), cuesWithTiming -> {
                 if (isCancelled()) throw new CancelledException();
                 if (entries.size() >= MAX_ENTRIES) {
                     truncated[0] = true;
@@ -138,7 +139,7 @@ public final class DefaultSubtitleContentLoader {
     }
 
     @Nullable
-    private static SubtitleContent.Entry toEntry(SubtitleParser.CuesWithTiming cuesWithTiming) {
+    private static SubtitleContent.Entry toEntry(CuesWithTiming cuesWithTiming) {
         StringBuilder text = new StringBuilder();
         boolean image = false;
         for (Cue cue : cuesWithTiming.cues) {

@@ -7,7 +7,7 @@ import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.text.SubtitleContent;
 import androidx.media3.exoplayer.source.MediaSource;
-import androidx.media3.mpvplayer.MpvSubtitleContentLoader;
+import android.net.Uri;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -43,14 +43,18 @@ import java.util.concurrent.Executors;
  *   open), so normal playback pays no extra file/network reads.</li>
  * </ul>
  *
- * <p>The loader type is {@link MpvSubtitleContentLoader} because that
- * is the interface the app's SubtitleFileContent implements and passes
- * to {@link #setLoader}; its {@code load(MediaItem, Uri, Format)}
- * contract is exactly what this session needs. If the mpv batch finds
- * the private variant used a dedicated loader interface, only this
- * signature changes.
+ * <p>The loader type is this class's own {@link Loader} interface,
+ * implemented by the app's SubtitleFileContent. It replaces the
+ * private MpvSubtitleContentLoader, which the NewTV2 mpv AAR does
+ * not contain, so the loader can no longer be handed to MpvPlayer;
+ * this Exo-side session is unaffected.
  */
 public final class SubtitleTranscriptSession implements AutoCloseable {
+
+    /** Whole-track subtitle content loader (see class doc). */
+    public interface Loader {
+        SubtitleContent load(MediaItem item, Uri uri, Format format) throws IOException;
+    }
 
     private static final int MAX_TRANSCRIPTS = 4;
 
@@ -65,7 +69,7 @@ public final class SubtitleTranscriptSession implements AutoCloseable {
     @Nullable
     private Player player;
     @Nullable
-    private MpvSubtitleContentLoader loader;
+    private Loader loader;
     @Nullable
     private MediaItem preloadMediaItem;
     @Nullable
@@ -80,7 +84,7 @@ public final class SubtitleTranscriptSession implements AutoCloseable {
         this.player = player;
     }
 
-    public synchronized void setLoader(@Nullable MpvSubtitleContentLoader loader) {
+    public synchronized void setLoader(@Nullable Loader loader) {
         this.loader = loader;
     }
 
@@ -187,7 +191,7 @@ public final class SubtitleTranscriptSession implements AutoCloseable {
 
     private void loadContent(String key, @Nullable MediaItem item,
                              MediaItem.SubtitleConfiguration external, Format format) {
-        MpvSubtitleContentLoader currentLoader;
+        Loader currentLoader;
         synchronized (this) {
             currentLoader = loader;
         }

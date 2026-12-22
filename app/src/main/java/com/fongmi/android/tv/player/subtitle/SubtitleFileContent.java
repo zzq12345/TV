@@ -7,7 +7,7 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.text.SubtitleContent;
 import androidx.media3.exoplayer.text.DefaultSubtitleContentLoader;
-import androidx.media3.mpvplayer.MpvSubtitleContentLoader;
+import androidx.media3.exoplayer.text.SubtitleTranscriptSession;
 
 import com.fongmi.android.tv.player.exo.ExoMediaSourceFactory;
 import com.github.catvod.utils.UriUtil;
@@ -16,7 +16,7 @@ import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.util.Set;
 
-public final class SubtitleFileContent implements MpvSubtitleContentLoader {
+public final class SubtitleFileContent implements SubtitleTranscriptSession.Loader {
 
     private static final Set<String> SUPPORTED_SCHEMES = Set.of("file", "content", "http", "https");
 

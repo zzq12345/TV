@@ -2,6 +2,7 @@ package androidx.media3.exoplayer.text;
 
 import androidx.media3.common.Format;
 import androidx.media3.common.util.Consumer;
+import androidx.media3.extractor.text.CuesWithTiming;
 import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
 import androidx.media3.extractor.text.SubtitleParser;
 
