@@ -8,14 +8,14 @@ import java.util.ArrayDeque;
 final class AudioCaptionBuffer {
 
     private static final int MAX_PAGE_LENGTH = 30;
-    private static final int MAX_WAITING_PAGES = 2;
+    private static final int MAX_WAITING_PAGES = 4;
     private static final int MAX_DELAYED_PAGES = 16;
     private static final long SETTLE_MS = 320;
     private static final long MAX_DRAFT_MS = 700;
-    private static final long MIN_READING_MS = 1_500;
-    private static final long MAX_PENDING_LAG_MS = 1_500;
-    private static final long MAX_VISIBLE_MS = 3_500;
-    private static final long READING_MS_PER_CHARACTER = 85;
+    private static final long MIN_READING_MS = 2_000;
+    private static final long MAX_PENDING_LAG_MS = 4_000;
+    private static final long MAX_VISIBLE_MS = 6_000;
+    private static final long READING_MS_PER_CHARACTER = 110;
 
     private final ArrayDeque<Page> waiting = new ArrayDeque<>();
     private String segment = "";
@@ -109,6 +109,9 @@ final class AudioCaptionBuffer {
             else show(confirmed, nowMs);
         } else if (draft != null && visible.isSameSlot(draft) && !draft.hasSameText(visible) && isDue(draft, positionUs, nowMs, finishing)) {
             visible = draft;
+            // Each refreshed draft is new text to read; restart the
+            // visible clock instead of expiring mid-sentence.
+            visibleSinceMs = nowMs;
             markDraftShown(draft, nowMs);
         }
     }

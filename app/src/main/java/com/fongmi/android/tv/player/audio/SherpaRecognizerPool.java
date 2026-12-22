@@ -176,9 +176,9 @@ final class SherpaRecognizerPool {
                 .setDecodingMethod("greedy_search")
                 .setEnableEndpoint(true)
                 .setEndpointConfig(EndpointConfig.builder()
-                        .setRule1(EndpointRule.builder().setMustContainNonSilence(false).setMinTrailingSilence(2.4f).setMinUtteranceLength(0f).build())
-                        .setRule2(EndpointRule.builder().setMustContainNonSilence(true).setMinTrailingSilence(1.2f).setMinUtteranceLength(0f).build())
-                        .setRule3(EndpointRule.builder().setMustContainNonSilence(false).setMinTrailingSilence(0f).setMinUtteranceLength(20f).build())
+                        .setRule1(EndpointRule.builder().setMustContainNonSilence(false).setMinTrailingSilence(1.6f).setMinUtteranceLength(0f).build())
+                        .setRule2(EndpointRule.builder().setMustContainNonSilence(true).setMinTrailingSilence(0.8f).setMinUtteranceLength(0f).build())
+                        .setRule3(EndpointRule.builder().setMustContainNonSilence(false).setMinTrailingSilence(0f).setMinUtteranceLength(12f).build())
                         .build())
                 .build();
         OnlineRecognizer created = new OnlineRecognizer(config);

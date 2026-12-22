@@ -204,7 +204,16 @@ public final class AudioSubtitleTranslation implements Player.Listener {
         if (tracks.isEmpty()) return;
         TrackSelectionOverride next = TrackSelectionUtil.getFirstSelectedTrack(tracks, C.TRACK_TYPE_AUDIO);
         Object periodUid = capture.getCurrentPeriodUid();
-        if (selectedAudio != null && !selectedAudio.equals(next) && player.getPlaybackState() != Player.STATE_ENDED) {
+        // Local recognition must survive adaptive audio-format
+        // switches (live DASH/HLS bitrate changes fire this with a
+        // new override for the same language): resetting here blocks
+        // the current PCM generation and no new generation is
+        // announced until a flush/period change, so captions stopped
+        // after the first sentence for the rest of the channel. The
+        // recognizer keeps feeding; a real format change announces a
+        // new stream, which prepareSession() reopens on.
+        boolean localService = selection != null && selection.service().isLocal();
+        if (!localService && selectedAudio != null && !selectedAudio.equals(next) && player.getPlaybackState() != Player.STATE_ENDED) {
             if (next != null && requiresSourceLanguage() && !player.isCurrentMediaItemLive()) {
                 failPlayback(R.string.audio_translation_language_missing, "language");
                 return;
