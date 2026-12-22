@@ -27,6 +27,12 @@ import com.google.gson.Gson;
 
 import java.io.IOException;
 
+// Degraded: upstream implements BdjRuntime.Provider, but the compat
+// shim's BdjRuntime has no Provider interface yet; the method below is
+// kept so adding `interface Provider { String getBdjRuntimePackageName(); }`
+// to the shim (and restoring `implements BdjRuntime.Provider`) is the
+// only step needed. Nothing consumes the interface in this build
+// (BD-J prepare/status are shim stubs), so behaviour is unchanged.
 public class App extends Application implements Application.ActivityLifecycleCallbacks {
 
     private static volatile App instance;
@@ -43,6 +49,11 @@ public class App extends Application implements Application.ActivityLifecycleCal
         gson = new Gson();
         time = System.currentTimeMillis();
         handler = HandlerCompat.createAsync(Looper.getMainLooper());
+    }
+
+    // See class comment: BdjRuntime.Provider is missing from the shim.
+    public String getBdjRuntimePackageName() {
+        return RuntimeModule.BDJ.getPackageName();
     }
 
     public static App get() {

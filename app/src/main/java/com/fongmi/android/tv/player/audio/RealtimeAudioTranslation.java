@@ -9,6 +9,8 @@ import androidx.media3.common.C;
 import androidx.media3.common.audio.AudioProcessor.AudioFormat;
 import androidx.media3.common.audio.Pcm16MonoConverter;
 import androidx.media3.common.audio.TimedPcmBuffer;
+import androidx.media3.common.util.TimestampConsumer;
+import androidx.media3.common.util.Util;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.utils.TranslationRetryAfter;
@@ -24,7 +26,6 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.function.LongConsumer;
 
 import okhttp3.Dispatcher;
 import okhttp3.OkHttpClient;
@@ -70,7 +71,7 @@ public final class RealtimeAudioTranslation {
     private boolean encoderFinished;
     private final AtomicInteger sessionState = new AtomicInteger(ACTIVE);
     private final AtomicBoolean pumpRequested = new AtomicBoolean();
-    private final LongConsumer audioInputListener = this::onAudioInput;
+    private final TimestampConsumer audioInputListener = this::onAudioInput;
     @Nullable private ScheduledFuture<?> scheduledPump;
     private long nextPumpAtMs = Long.MAX_VALUE;
     private final long openedAtMs;
@@ -390,7 +391,7 @@ public final class RealtimeAudioTranslation {
         AudioClock clock = audioClock;
         long mediaDuration = chunk.endUs() - chunk.startUs();
         long frames = chunk.pcm().length / format.bytesPerFrame;
-        long sampleDuration = frames * C.MICROS_PER_SECOND / format.sampleRate;
+        long sampleDuration = Util.sampleCountToDurationUs(frames, format.sampleRate);
         long startUs = clock == null ? chunk.startUs() : clock.startUs();
         if (!isContinuous(clock, chunk) || Math.abs(mediaDuration - sampleDuration) > PCM_CLOCK_TOLERANCE_US) startUs = C.TIME_UNSET;
         audioClock = new AudioClock(startUs, chunk.endUs());

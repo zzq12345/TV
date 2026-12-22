@@ -7,6 +7,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.DecoderMode;
 import androidx.media3.common.DiscMenuController;
 import androidx.media3.common.DiscMenuState;
+import androidx.media3.common.DolbyVisionOutputPolicy;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaChapter;
 import androidx.media3.common.MediaEdition;
@@ -17,6 +18,7 @@ import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.text.CueGroup;
 import androidx.media3.common.text.SubtitleContent;
 import androidx.media3.common.text.SubtitleOffsets;
+import androidx.media3.common.text.SubtitleSelection.PrimaryResult;
 import androidx.media3.common.text.SubtitleSelectionState;
 import androidx.media3.common.util.Consumer;
 import androidx.media3.common.util.NullableType;
@@ -24,10 +26,10 @@ import androidx.media3.exoplayer.text.SubtitleTrackInfo;
 import androidx.media3.ui.PlayerView;
 
 import com.fongmi.android.tv.R;
-import com.fongmi.android.tv.bean.Sub;
 import com.fongmi.android.tv.player.audio.AudioSubtitleTranslation;
 import com.fongmi.android.tv.player.effect.PlayerEffect;
 import com.fongmi.android.tv.player.media.PlaySpec;
+import com.google.common.util.concurrent.ListenableFuture;
 import com.google.gson.JsonObject;
 
 import java.util.List;
@@ -135,6 +137,10 @@ public interface PlayerEngine {
 
     int getAudioChannelCount();
 
+    ListenableFuture<Void> setAudioPassThrough(boolean enabled);
+
+    ListenableFuture<Boolean> setDolbyVisionOutputPolicy(@DolbyVisionOutputPolicy.Mode int policy);
+
     default void setAudioOutputListener(@Nullable Runnable listener) {
     }
 
@@ -159,6 +165,10 @@ public interface PlayerEngine {
     }
 
     default void setDecoderMode(@C.TrackType int trackType, DecoderMode mode) {
+    }
+
+    default boolean canRetryAfterDecoderChange(@Nullable PlaybackException error, @C.TrackType int trackType, DecoderMode mode) {
+        return false;
     }
 
     default void prepareForNewMedia() {
@@ -191,13 +201,21 @@ public interface PlayerEngine {
         return false;
     }
 
-    @Nullable
-    default PlaySpec consumePreload(MediaItem mediaItem) {
-        return null;
+    default void consumePreload(Player.PositionInfo previousPosition, Player.PositionInfo position, Runnable onPromoted, Consumer<PreloadTransition> onPrepared) {
+    }
+
+    record PreloadTransition(long previousPositionMs, long previousDurationMs) {
     }
 
     default boolean seekToNext() {
         return false;
+    }
+
+    default boolean updatePreloadedStartPosition(long positionMs) {
+        return false;
+    }
+
+    default void updatePreloadedEnding(long endingMs) {
     }
 
     default void clearPreload() {
@@ -210,6 +228,10 @@ public interface PlayerEngine {
     }
 
     void stop();
+
+    default void stopForEpisodeTransition() {
+        stop();
+    }
 
     default void applySubtitleStyle() {
     }
@@ -245,6 +267,8 @@ public interface PlayerEngine {
 
     boolean supportsSubtitleOffsets();
 
+    PrimaryResult setPrimarySubtitleSelection(TrackSelectionOverride selection);
+
     void setSecondarySubtitleSelection(@Nullable TrackSelectionOverride selection);
 
     void restoreSecondarySubtitleSelection(@Nullable TrackSelectionOverride selection);
@@ -256,6 +280,10 @@ public interface PlayerEngine {
 
     Runnable observeSubtitleText(TrackSelectionOverride selection, Consumer<String> listener);
 
+    default long getCurrentSubtitleEndTimeUs(TrackSelectionOverride selection, String text) {
+        return C.TIME_UNSET;
+    }
+
     Runnable observeBitmapSubtitleOutput(TrackSelectionOverride selection, Consumer<CueGroup> listener);
 
     @Nullable
@@ -263,18 +291,26 @@ public interface PlayerEngine {
         return null;
     }
 
-    default boolean canAddTranslatedSubtitle() {
-        return false;
+    // Degraded: upstream returns MediaSource.SideloadedSubtitleSupport
+    // and delegates to a private SideloadedSubtitlePlayer interface.
+    // Public media3 MediaSource has no such nested type (it cannot be
+    // shimmed without replacing the public class), so the support enum
+    // lives here -- same pattern as the 5.9.3 SubtitleAddition enum --
+    // and engines override both methods. UNAVAILABLE is the safe
+    // default: PlayerManager then reports the subtitle-add error
+    // instead of attempting a dynamic addition the engine cannot do.
+    enum SideloadedSubtitleSupport {
+        UNAVAILABLE,
+        MEDIA_ITEM_CONFIGURATION,
+        DYNAMIC_ADDITION
     }
 
-    boolean addTranslatedSubtitle(MediaItem.SubtitleConfiguration subtitle, Consumer<@NullableType TrackSelectionOverride> onCompleted);
+    default SideloadedSubtitleSupport getSubtitleAdditionSupport(boolean select) {
+        return SideloadedSubtitleSupport.UNAVAILABLE;
+    }
 
-    SubtitleAddition addSubtitle(Sub sub, Consumer<Boolean> onCompleted);
-
-    enum SubtitleAddition {
-        SUBMITTED,
-        MEDIA_ITEM_CONFIGURATION,
-        REJECTED
+    default boolean addSubtitleTrack(MediaItem.SubtitleConfiguration subtitle, boolean select, Consumer<@NullableType TrackSelectionOverride> onCompleted) {
+        return false;
     }
 
     default void cancelPendingSubtitleSelection() {

@@ -21,6 +21,9 @@ public final class ExoPlayerEffect implements PlayerEffect {
 
     private boolean previewVideoEffect;
     private boolean previewAudioEffect;
+    // Upstream 5.9.8 moved this into ExoAudioEffectController
+    // (hasApplyError); the shim controller has no such state, so the
+    // apply result is tracked here as in the 5.9.3 custom build.
     private boolean audioEffectFailed;
     private ExoPlayer player;
     private VideoAdjustmentController videoAdjustmentController;

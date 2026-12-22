@@ -3,6 +3,7 @@ package com.fongmi.android.tv.player.exo;
 import androidx.annotation.Nullable;
 import androidx.media3.common.Player;
 import androidx.media3.common.TrackSelectionOverride;
+import androidx.media3.common.text.SubtitleSelection.PrimaryResult;
 import androidx.media3.common.text.SubtitleSelectionState;
 import androidx.media3.exoplayer.libass.LibassPlaybackSession;
 import androidx.media3.exoplayer.libass.LibassSubtitleController;
@@ -52,14 +53,16 @@ final class ExoSubtitleController {
         return libassSubtitleController.getSubtitleSelectionState();
     }
 
+    PrimaryResult setPrimarySubtitleSelection(TrackSelectionOverride selection) {
+        return libassSubtitleController.applyPrimaryTextTrackSelectionOverride(selection);
+    }
+
     void setSecondarySubtitleSelection(@Nullable TrackSelectionOverride selection) {
-        applySecondarySubtitleMode();
-        libassSubtitleController.setSecondaryTextTrackSelectionOverride(selection);
+        libassSubtitleController.setSecondaryTextTrackSelection(isAutoSelectingSecondarySubtitle(), selection);
     }
 
     void restoreSecondarySubtitleSelection(@Nullable TrackSelectionOverride selection) {
-        libassSubtitleController.setSecondaryTextTrackAutoSelectionEnabled(false);
-        libassSubtitleController.setSecondaryTextTrackSelectionOverride(selection);
+        libassSubtitleController.setSecondaryTextTrackSelection(false, selection);
     }
 
     void prepareForNewMedia() {
@@ -67,7 +70,11 @@ final class ExoSubtitleController {
     }
 
     private void applySecondarySubtitleMode() {
-        libassSubtitleController.setSecondaryTextTrackAutoSelectionEnabled(SubtitleSetting.getSecondaryMode() == SubtitleSetting.SECONDARY_MODE_AUTO);
+        libassSubtitleController.setSecondaryTextTrackAutoSelectionEnabled(isAutoSelectingSecondarySubtitle());
+    }
+
+    private boolean isAutoSelectingSecondarySubtitle() {
+        return SubtitleSetting.getSecondaryMode() == SubtitleSetting.SECONDARY_MODE_AUTO;
     }
 
     private void applySecondarySubtitleStyle(SubtitleView subtitleView) {

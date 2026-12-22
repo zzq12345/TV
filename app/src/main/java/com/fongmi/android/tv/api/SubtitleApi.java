@@ -205,12 +205,17 @@ public final class SubtitleApi {
     }
 
     private void downloadAssrtMember(int id, Option option, HttpUrl url, Consumer<List<SubtitleSearchItem>> success, Consumer<Exception> error) {
-        lookupAssrtFiles(id, option, url, files -> {
-            SubtitleSearchItem archive = files.stream().filter(AssrtDownloadSource::isZipPackage).findFirst().orElse(null);
-            if (archive == null) error.accept(new IOException("ASSRT subtitle file unavailable"));
-            else downloadAssrtFromWebsites(id, archive, AssrtDownloadSource.websites(AssrtDownloadSource.fileUrl(archive)),
-                    entries -> selectAssrtMember(url, entries, success, error), error);
-        }, error);
+        lookupAssrtFiles(id, option, url, files -> downloadAssrtArchive(id, url, files, success, error), error);
+    }
+
+    private void downloadAssrtArchive(int id, HttpUrl url, List<SubtitleSearchItem> files, Consumer<List<SubtitleSearchItem>> success, Consumer<Exception> error) {
+        SubtitleSearchItem archive = files.stream().filter(AssrtDownloadSource::isZipPackage).findFirst().orElse(null);
+        if (archive == null) {
+            error.accept(new IOException("ASSRT subtitle file unavailable"));
+            return;
+        }
+        List<HttpUrl> urls = AssrtDownloadSource.websites(AssrtDownloadSource.fileUrl(archive));
+        downloadAssrtFromWebsites(id, archive, urls, entries -> selectAssrtMember(url, entries, success, error), error);
     }
 
     private void lookupAssrtFiles(int id, Option option, HttpUrl url, Consumer<List<SubtitleSearchItem>> success, Consumer<Exception> error) {

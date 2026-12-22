@@ -2,10 +2,12 @@ package com.fongmi.android.tv.player.exo;
 
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PriorityTaskManager;
+import androidx.media3.common.util.PlaybackRequestHeaders;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.source.preload.DiskPreloadManager;
 
-import com.fongmi.android.tv.player.media.ConcatenatingUrl;
+import com.fongmi.android.tv.player.media.MediaItemFactory;
+import com.fongmi.android.tv.player.media.PlaybackCacheKey;
 import com.fongmi.android.tv.setting.PreloadSetting;
 import com.github.catvod.utils.Auth;
 
@@ -23,11 +25,13 @@ final class ExoDiskPreload {
     }
 
     void start(ExoPlayer player, MediaItem mediaItem) {
-        if (!PreloadSetting.isEnabled() || ConcatenatingUrl.matches(mediaItem.localConfiguration.uri.toString())) {
+        boolean proxy = MediaItemFactory.isProxy(mediaItem);
+        if (!PreloadSetting.isEnabled() || !DiskPreloadManager.canStart(mediaItem, proxy) || MediaItemFactory.hasCustomProxyConfiguration(mediaItem) || MediaItemFactory.getCmgConfiguration(mediaItem.localConfiguration.uri) != null) {
             release();
             return;
         }
-        Map<String, String> headers = ExoUtil.extractHeaders(mediaItem);
+        ExoMediaSourceFactory.updateCacheLimit();
+        Map<String, String> headers = PlaybackRequestHeaders.from(mediaItem);
         Auth.Context auth = ExoUtil.extractAuth(mediaItem);
         if (manager == null || !headers.equals(this.headers) || auth != this.auth) {
             release();
@@ -35,7 +39,9 @@ final class ExoDiskPreload {
             this.headers = headers;
             this.auth = auth;
         }
-        manager.start(player, mediaItem, createOptions());
+        DiskPreloadManager.Options options = createOptions();
+        if (proxy) manager.startFromPlaybackManifest(player, mediaItem, options);
+        else manager.start(player, mediaItem, options);
     }
 
     void stop() {
@@ -51,7 +57,8 @@ final class ExoDiskPreload {
     }
 
     private DiskPreloadManager createManager(Map<String, String> headers, Auth.Context auth) {
-        return new DiskPreloadManager.Builder(ExoMediaSourceFactory.getCache(), ExoMediaSourceFactory.createUpstreamDataSourceFactory(headers, auth), ExoUtil.buildRenderersFactory()).setPriorityTaskManager(priorityTaskManager).build();
+        return new DiskPreloadManager.Builder(ExoMediaSourceFactory.getCache(), ExoMediaSourceFactory.createUpstreamDataSourceFactory(headers, auth), ExoUtil.buildRenderersFactory())
+                .setCacheKeyFactory(PlaybackCacheKey.create(headers, auth)).setPriorityTaskManager(priorityTaskManager).build();
     }
 
     private DiskPreloadManager.Options createOptions() {

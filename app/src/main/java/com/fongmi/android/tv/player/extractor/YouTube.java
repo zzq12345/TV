@@ -2,66 +2,57 @@ package com.fongmi.android.tv.player.extractor;
 
 import android.net.Uri;
 import android.text.TextUtils;
-import android.util.Base64;
+import android.util.Log;
 
+import androidx.annotation.Nullable;
+import androidx.media3.common.C;
+import androidx.media3.common.DecoderMode;
+import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.exoplayer.dash.manifest.SingleSegmentDashManifest;
+import androidx.media3.exoplayer.dash.manifest.SingleSegmentDashManifest.Representation;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Episode;
 import com.fongmi.android.tv.bean.Result;
 import com.fongmi.android.tv.bean.Sub;
+import com.fongmi.android.tv.bean.Url;
 import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.exception.ExtractException;
-import com.fongmi.android.tv.impl.NewPipeImpl;
+import com.fongmi.android.tv.player.engine.PlayerEngine.Type;
+import com.fongmi.android.tv.player.engine.PlayerEngineFactory;
+import com.fongmi.android.tv.setting.OutputSetting;
+import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.utils.ResUtil;
+import com.github.catvod.runtime.NewPipeRuntime;
+import com.github.catvod.runtime.NewPipeRuntime.Audio;
+import com.github.catvod.runtime.NewPipeRuntime.AudioRole;
+import com.github.catvod.runtime.NewPipeRuntime.Media;
+import com.github.catvod.runtime.NewPipeRuntime.Progressive;
+import com.github.catvod.runtime.NewPipeRuntime.Sabr;
+import com.github.catvod.runtime.NewPipeRuntime.Track;
+import com.github.catvod.runtime.NewPipeRuntime.Video;
 import com.github.catvod.utils.UriUtil;
+import com.google.common.base.Suppliers;
 
-import org.schabi.newpipe.extractor.ListExtractor;
-import org.schabi.newpipe.extractor.MediaFormat;
-import org.schabi.newpipe.extractor.NewPipe;
-import org.schabi.newpipe.extractor.ServiceList;
-import org.schabi.newpipe.extractor.linkhandler.ListLinkHandler;
-import org.schabi.newpipe.extractor.localization.Localization;
-import org.schabi.newpipe.extractor.services.youtube.extractors.YoutubePlaylistExtractor;
-import org.schabi.newpipe.extractor.services.youtube.linkHandler.YoutubePlaylistLinkHandlerFactory;
-import org.schabi.newpipe.extractor.stream.AudioStream;
-import org.schabi.newpipe.extractor.stream.Stream;
-import org.schabi.newpipe.extractor.stream.StreamInfo;
-import org.schabi.newpipe.extractor.stream.StreamInfoItem;
-import org.schabi.newpipe.extractor.stream.StreamType;
-import org.schabi.newpipe.extractor.stream.SubtitlesStream;
-import org.schabi.newpipe.extractor.stream.VideoStream;
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-
-import java.io.StringWriter;
-import java.nio.charset.StandardCharsets;
+import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CancellationException;
-import java.util.stream.Collectors;
-
-import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.transform.OutputKeys;
-import javax.xml.transform.Transformer;
-import javax.xml.transform.TransformerFactory;
-import javax.xml.transform.dom.DOMSource;
-import javax.xml.transform.stream.StreamResult;
 
 public class YouTube implements Source.Extractor {
 
-    private static final String DASH_NAMESPACE = "urn:mpeg:dash:schema:mpd:2011";
-    private static final String XSI_NAMESPACE = "http://www.w3.org/2001/XMLSchema-instance";
-    private static final String DASH_PROFILE = "urn:mpeg:dash:profile:isoff-on-demand:2011";
-
-    public YouTube() {
-        NewPipe.init(NewPipeImpl.get(), Localization.fromLocale(Locale.getDefault()));
-    }
+    private static final Comparator<Video> VIDEO_QUALITY = Comparator.comparingInt(Video::height)
+            .thenComparing(video -> YouTubeFormats.hdrLabel(video) != null)
+            .thenComparing(Video::framerate, Comparator.nullsFirst(Integer::compareTo))
+            .reversed();
 
     @Override
     public boolean match(Uri uri) {
@@ -75,205 +66,245 @@ public class YouTube implements Source.Extractor {
 
     @Override
     public String fetch(String url) throws Exception {
-        return getPlayUrl(StreamInfo.getInfo(url));
+        Playback playback = resolve(NewPipeRuntime.get().extract(url), false);
+        if (playback.sabr() != null || playback.url() == null || playback.url().isEmpty()) throw new ExtractException(ResUtil.getString(R.string.error_play_url));
+        return playback.url();
     }
 
     @Override
     public String fetch(Result result) throws Exception {
-        StreamInfo info = StreamInfo.getInfo(result.getUrl().v());
-        result.setDirect();
-        result.setSubs(getSubtitles(info.getSubtitles()));
-        result.setList(List.of(convert(info).trans()));
-        String url = getPlayUrl(info);
-        // Label the resolved stream so playback never has to guess:
-        // live HLS/DASH manifest URLs and the data: DASH document
-        // generated for non-live streams are otherwise extension-less
-        // (the data: URI is opaque and has no path/query at all).
-        if (url.startsWith("data:" + MimeTypes.APPLICATION_MPD)) result.setFormat(MimeTypes.APPLICATION_MPD);
-        else if (isLive(info) && !info.getHlsUrl().isEmpty()) result.setFormat(MimeTypes.APPLICATION_M3U8);
-        else if (isLive(info)) result.setFormat(MimeTypes.APPLICATION_MPD);
-        return url;
+        Media info = NewPipeRuntime.get().extract(result.getUrl().v());
+        Playback playback = resolve(info, !result.getUrl().isMulti());
+        if (playback.url() == null || playback.url().isEmpty()) throw new ExtractException(ResUtil.getString(R.string.error_play_url));
+        List<Sub> subtitles = getSubtitles(info);
+        Vod vod = convert(info).trans();
+        if (playback.qualities() == null) result.setUrl(playback.url());
+        result.useYouTubeSource(playback.sabr(), playback.qualities());
+        // Label the resolved stream so playback never has to guess
+        // (kept from the 5.9.3 custom build): the data: DASH document
+        // generated for non-live/SABR streams is opaque, and live
+        // manifest URLs are extension-less. Must run after
+        // useYouTubeSource, which clears the format. Progressive
+        // (direct MP4) URLs are left unlabelled as before.
+        String format = playbackFormat(info, playback.url());
+        if (format != null) result.setFormat(format);
+        result.setYouTubeVideoId(info.id());
+        result.setSubs(subtitles);
+        result.setList(List.of(vod));
+        return playback.url();
     }
 
-    private String getPlayUrl(StreamInfo info) throws Exception {
-        String url = isLive(info) ? getLive(info) : getMpd(info);
-        if (url == null || url.isEmpty()) throw new ExtractException(ResUtil.getString(R.string.error_play_url));
-        return url;
+    @Nullable
+    private static String playbackFormat(Media info, String url) {
+        if (url.startsWith("data:")) return MimeTypes.APPLICATION_MPD;
+        if (info.live() == null) return null;
+        String lower = url.toLowerCase(Locale.ROOT);
+        return lower.contains(".m3u8") || lower.contains("manifest/hls") ? MimeTypes.APPLICATION_M3U8 : MimeTypes.APPLICATION_MPD;
     }
 
-    private Vod convert(StreamInfo info) {
+    private Playback resolve(Media info, boolean offerQualities) throws Exception {
+        if (info.live() != null) {
+            if (info.live().isEmpty()) throw new ExtractException(ResUtil.getString(R.string.error_play_url));
+            return new Playback(info.live(), null);
+        }
+        List<Audio> audio = info.audios();
+        List<Video> video = info.videos();
+        if (!audio.isEmpty() && !video.isEmpty()) return dashPlayback(info, offerQualities);
+        Progressive progressive = info.progressive();
+        if (progressive != null) return progressivePlayback(info, progressive, offerQualities);
+        SabrSource sabr = getSabr(info, getVideoSupport(info), 0);
+        if (sabr != null) return new Playback(getSabrMpd(sabr), sabr);
+        if (audio.isEmpty() && video.isEmpty()) throw new ExtractException(ResUtil.getString(R.string.error_play_url));
+        return new Playback(getMpd(info, video, audio), null);
+    }
+
+    private Playback progressivePlayback(Media info, Progressive progressive, boolean offerQualities) throws Exception {
+        String url = progressive.url();
+        int height = progressive.height();
+        SabrSource sabr = offerQualities && height > 0 ? getSabr(info, getVideoSupport(info), height) : null;
+        return sabr == null ? new Playback(url, null) : withSabrQuality(url, formatResolution(progressive.width(), height), sabr);
+    }
+
+    private Playback dashPlayback(Media info, boolean offerQualities) throws Exception {
+        String url = getMpd(info, info.videos(), info.audios());
+        VideoSupport support = offerQualities ? getVideoSupport(info) : null;
+        if (support == null) return new Playback(url, null);
+        try {
+            Video direct = null;
+            for (Video video : info.videos()) {
+                Integer height = video.height();
+                if (height == null || height <= (direct == null ? 0 : direct.height())) continue;
+                if (support.test(video)) direct = video;
+            }
+            int height = direct == null ? 0 : direct.height();
+            SabrSource sabr = getSabr(info, support, height);
+            if (sabr == null) return new Playback(url, null);
+            String label = direct == null ? "DASH" : formatResolution(direct.width(), height) + " DASH";
+            return withSabrQuality(url, label, sabr);
+        } catch (MediaCodecUtil.DecoderQueryException e) {
+            Log.w("TV-Playback", "Unable to compare YouTube SABR with direct DASH", e);
+            return new Playback(url, null);
+        }
+    }
+
+    private String formatResolution(@Nullable Integer width, int height) {
+        return width != null && width > 0 ? width + " × " + height : height + "p";
+    }
+
+    private Playback withSabrQuality(String url, String label, SabrSource sabr) throws IOException {
+        Url qualities = Url.create().add(label, url).add(sabr.video().height() + "p SABR", getSabrMpd(sabr));
+        qualities.set(Result.YOUTUBE_SABR_QUALITY);
+        return new Playback(qualities.v(), sabr, qualities);
+    }
+
+    private String getSabrMpd(SabrSource sabr) throws IOException {
+        List<Representation> videos = new ArrayList<>();
+        List<Representation> audios = new ArrayList<>();
+        for (int i = 0; i < sabr.videos().size(); i++) videos.add(buildVideo(sabr.videos().get(i), sabr.videoUrl(i), i != 0));
+        for (int i = 0; i < sabr.audios().size(); i++) audios.add(buildAudio(sabr.audios().get(i), sabr.audioUrl(i)));
+        return SingleSegmentDashManifest.writeDataUri(sabr.durationSeconds(), videos, audios).toString();
+    }
+
+    private Vod convert(Media info) {
         Vod vod = new Vod();
-        vod.setName(info.getName());
-        vod.setDirector(info.getUploaderName());
-        if (info.getDescription() != null) vod.setContent(info.getDescription().getContent());
-        if (!info.getThumbnails().isEmpty()) vod.setPic(info.getThumbnails().get(info.getThumbnails().size() - 1).getUrl());
+        vod.setName(info.title());
+        vod.setDirector(info.author());
+        if (info.description() != null) vod.setContent(info.description());
+        if (info.thumbnail() != null) vod.setPic(info.thumbnail());
         return vod;
     }
 
-    private boolean isLive(StreamInfo info) {
-        return StreamType.LIVE_STREAM.equals(info.getStreamType());
-    }
-
-    private String getLive(StreamInfo info) throws Exception {
-        String url = !info.getHlsUrl().isEmpty() ? info.getHlsUrl() : info.getDashMpdUrl();
-        // A clear extraction error beats handing an empty URL to the
-        // player, which surfaces as an opaque load failure.
-        if (url == null || url.isEmpty()) throw new ExtractException(ResUtil.getString(R.string.error_play_url));
-        return url;
-    }
-
-    private String getMpd(StreamInfo info) throws Exception {
-        List<AudioStream> audioFormats = getSegmentStreams(info.getAudioStreams());
-        List<VideoStream> videoFormats = getSegmentStreams(info.getVideoOnlyStreams());
-        if (audioFormats.isEmpty() && videoFormats.isEmpty()) return getProgressive(info.getVideoStreams());
-        return toDataUri(MimeTypes.APPLICATION_MPD, documentToXml(createMpd(info, videoFormats, audioFormats)));
-    }
-
-    private String getProgressive(List<VideoStream> formats) {
-        return formats.stream().filter(format -> !format.getContent().isEmpty()).max(Comparator.comparingInt(VideoStream::getHeight).thenComparingInt(VideoStream::getBitrate)).map(VideoStream::getContent).orElse("");
-    }
-
-    private Document createMpd(StreamInfo info, List<VideoStream> videoFormats, List<AudioStream> audioFormats) throws Exception {
-        String duration = "PT" + Math.max(0, info.getDuration()) + "S";
-        Document doc = newDocument();
-        Element mpd = append(doc, doc, "MPD");
-        attr(mpd, "xmlns:xsi", XSI_NAMESPACE);
-        attr(mpd, "xmlns", DASH_NAMESPACE);
-        attr(mpd, "xsi:schemaLocation", DASH_NAMESPACE + " DASH-MPD.xsd");
-        attr(mpd, "type", "static");
-        attr(mpd, "mediaPresentationDuration", duration);
-        attr(mpd, "minBufferTime", "PT1.500S");
-        attr(mpd, "profiles", DASH_PROFILE);
-        Element period = append(doc, mpd, "Period");
-        attr(period, "duration", duration);
-        attr(period, "start", "PT0S");
-        for (VideoStream format : videoFormats) addVideo(doc, period, format);
-        for (AudioStream format : audioFormats) addAudio(doc, period, format);
-        return doc;
-    }
-
-    private void addVideo(Document doc, Element period, VideoStream format) {
-        Element representation = addRepresentation(doc, period, "video", format.getFormat().getMimeType(), format.getItag(), format.getBitrate(), format.getCodec(), format.getContent());
-        attr(representation, "height", format.getHeight());
-        attr(representation, "width", format.getWidth());
-        attr(representation, "frameRate", format.getFps());
-        attr(representation, "maxPlayoutRate", "1");
-        attr(representation, "startWithSAP", "1");
-        addSegmentBase(doc, representation, format.getIndexStart(), format.getIndexEnd(), format.getInitStart(), format.getInitEnd());
-    }
-
-    private void addAudio(Document doc, Element period, AudioStream format) {
-        Element representation = addRepresentation(doc, period, "audio", format.getFormat().getMimeType(), format.getItag(), format.getBitrate(), format.getCodec(), format.getContent());
-        if (format.getItagItem() != null) attr(representation, "audioSamplingRate", format.getItagItem().getSampleRate());
-        addSegmentBase(doc, representation, format.getIndexStart(), format.getIndexEnd(), format.getInitStart(), format.getInitEnd());
-    }
-
-    private Element addRepresentation(Document doc, Element period, String contentType, String mimeType, int id, int bandwidth, String codecs, String url) {
-        Element adaptationSet = append(doc, period, "AdaptationSet");
-        attr(adaptationSet, "contentType", contentType);
-        attr(adaptationSet, "mimeType", mimeType);
-        attr(adaptationSet, "subsegmentAlignment", "true");
-        Element content = append(doc, adaptationSet, "ContentComponent");
-        attr(content, "contentType", contentType);
-        Element representation = append(doc, adaptationSet, "Representation");
-        attr(representation, "id", id);
-        attr(representation, "bandwidth", bandwidth);
-        attr(representation, "codecs", codecs);
-        attr(representation, "mimeType", mimeType);
-        append(doc, representation, "BaseURL").setTextContent(url);
-        return representation;
-    }
-
-    private void addSegmentBase(Document doc, Element representation, long indexStart, long indexEnd, long initStart, long initEnd) {
-        Element segmentBase = append(doc, representation, "SegmentBase");
-        attr(segmentBase, "indexRange", range(indexStart, indexEnd));
-        Element initialization = append(doc, segmentBase, "Initialization");
-        attr(initialization, "range", range(initStart, initEnd));
-    }
-
-    private List<Sub> getSubtitles(List<SubtitlesStream> subtitles) {
-        return subtitles == null ? Collections.emptyList() : subtitles.stream().map(this::toSub).filter(Objects::nonNull).collect(Collectors.toList());
-    }
-
-    private Sub toSub(SubtitlesStream subtitle) {
-        String url = getSubtitleUrl(subtitle);
-        if (url == null) return null;
-        String label = subtitle.getDisplayLanguageName();
-        String language = subtitle.getLanguageTag();
-        if (label == null || label.isEmpty()) label = language;
-        return Sub.from(label, url, language, MimeTypes.TEXT_VTT);
-    }
-
-    private String getSubtitleUrl(SubtitlesStream subtitle) {
-        MediaFormat format = subtitle.getFormat();
-        if (format == null || subtitle.getContent().isEmpty()) return null;
-        if (subtitle.isUrl() && MimeTypes.APPLICATION_TTML.equals(format.getMimeType())) return getVttSubtitleUrl(UriUtil.uri(subtitle.getContent()));
-        if (!MimeTypes.TEXT_VTT.equals(format.getMimeType())) return null;
-        if (subtitle.isUrl()) return subtitle.getContent();
-        return toDataUri(MimeTypes.TEXT_VTT, subtitle.getContent());
-    }
-
-    private String getVttSubtitleUrl(Uri uri) {
-        Uri.Builder builder = uri.buildUpon().clearQuery();
-        for (String name : uri.getQueryParameterNames()) {
-            if ("fmt".equalsIgnoreCase(name)) continue;
-            for (String value : uri.getQueryParameters(name)) builder.appendQueryParameter(name, value);
+    @Nullable
+    private SabrSource getSabr(Media info, @Nullable VideoSupport support, int directHeight) throws MediaCodecUtil.DecoderQueryException {
+        if (support == null) return null;
+        SabrSource selected = null;
+        for (Sabr sabr : info.streams()) {
+            List<Audio> audios = selectAudios(sabr);
+            if (audios.isEmpty()) continue;
+            List<Video> videos = selectVideos(sabr, support, directHeight);
+            if (!videos.isEmpty() && (selected == null || VIDEO_QUALITY.compare(videos.get(0), selected.video()) < 0)) selected = new SabrSource(info.id(), info.duration(), audios, videos, sabr.factory());
         }
-        builder.appendQueryParameter("fmt", "vtt");
-        return builder.build().toString();
+        return selected;
     }
 
-    private <T extends Stream> List<T> getSegmentStreams(List<T> formats) {
-        return formats.stream().filter(this::hasSegmentRanges).collect(Collectors.toList());
+    @Nullable
+    private VideoSupport getVideoSupport(Media info) {
+        if (info.streams().isEmpty()) return null;
+        Type type = PlayerEngineFactory.preferredType();
+        int engine = type == Type.MPV ? PlayerSetting.ENGINE_MPV : PlayerSetting.ENGINE_EXO;
+        DecoderMode mode = PlayerSetting.getDecoderMode(engine, C.TRACK_TYPE_VIDEO);
+        var formats = Suppliers.memoize(YouTubeFormats::new);
+        return video -> formats.get().supports(video, type, mode);
     }
 
-    private boolean hasSegmentRanges(Stream format) {
-        if (format instanceof VideoStream video) return hasRange(video.getIndexStart(), video.getIndexEnd()) && hasRange(video.getInitStart(), video.getInitEnd());
-        if (format instanceof AudioStream audio) return hasRange(audio.getIndexStart(), audio.getIndexEnd()) && hasRange(audio.getInitStart(), audio.getInitEnd());
-        return false;
+    private List<Audio> selectAudios(Sabr sabr) {
+        boolean preferAac = OutputSetting.isPreferAAC();
+        Comparator<Audio> quality = Comparator.comparing(Audio::original).thenComparing(format -> preferAac && isAac(format)).thenComparingInt(format -> format.track().bitrate());
+        Map<AudioTrack, Audio> tracks = new LinkedHashMap<>();
+        List<Audio> candidates = sabr.audios().stream().filter(this::isSabrAudio).sorted(quality.reversed()).toList();
+        for (Audio audio : candidates) tracks.putIfAbsent(new AudioTrack(audio.locale(), audio.role(), audio.channelCount()), audio);
+        return List.copyOf(tracks.values());
     }
 
-    private boolean hasRange(long start, long end) {
-        return start >= 0 && end >= start;
+    private List<Video> selectVideos(Sabr sabr, VideoSupport support, int directHeight) throws MediaCodecUtil.DecoderQueryException {
+        List<Video> candidates = sabr.videos().stream().filter(this::isSabrVideo).filter(video -> video.height() > directHeight).sorted(VIDEO_QUALITY).toList();
+        List<Video> supported = new ArrayList<>();
+        for (Video video : candidates) if (support.test(video)) supported.add(video);
+        return supported;
     }
 
-    private String range(long start, long end) {
-        return start + "-" + end;
+    private boolean isAac(Audio format) {
+        return MimeTypes.AUDIO_MP4.equals(format.track().mimeType()) && format.track().codec().startsWith("mp4a.");
     }
 
-    private String toDataUri(String mimeType, String content) {
-        return "data:" + mimeType + ";base64," + Base64.encodeToString(content.getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP);
+    private boolean isSabrAudio(Audio format) {
+        if (format.track().codec() == null || format.track().bitrate() == null) return false;
+        return isAac(format) || MimeTypes.AUDIO_WEBM.equals(format.track().mimeType()) && "opus".equals(format.track().codec());
     }
 
-    private Document newDocument() throws Exception {
-        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        return factory.newDocumentBuilder().newDocument();
+    private boolean isSabrVideo(Video format) {
+        if (format.track().codec() == null || format.width() == null || format.height() == null || format.track().bitrate() == null) return false;
+        String mime = format.track().mimeType();
+        if (MimeTypes.VIDEO_MP4.equals(mime)) return format.track().codec().startsWith("avc1.") || format.track().codec().startsWith("av01.");
+        return MimeTypes.VIDEO_WEBM.equals(mime) && MimeTypes.VIDEO_VP9.equals(MimeTypes.getMediaMimeType(format.track().codec()));
     }
 
-    private String documentToXml(Document doc) throws Exception {
-        TransformerFactory factory = TransformerFactory.newInstance();
-        Transformer transformer = factory.newTransformer();
-        transformer.setOutputProperty(OutputKeys.VERSION, "1.0");
-        transformer.setOutputProperty(OutputKeys.ENCODING, StandardCharsets.UTF_8.name());
-        transformer.setOutputProperty(OutputKeys.STANDALONE, "no");
-        StringWriter result = new StringWriter();
-        transformer.transform(new DOMSource(doc), new StreamResult(result));
-        return result.toString();
+    private String getMpd(Media info, List<Video> videoFormats, List<Audio> audioFormats) throws IOException {
+        Set<Video> preferred = videoFormats.size() > 1 ? new YouTubeFormats().preferred(videoFormats) : Set.of();
+        List<Representation> video = videoFormats.stream().map(format -> buildVideo(format, format.track().url(), !preferred.isEmpty() && !preferred.contains(format))).toList();
+        List<Representation> audio = audioFormats.stream().map(format -> buildAudio(format, format.track().url())).toList();
+        return SingleSegmentDashManifest.writeDataUri(info.duration(), video, audio).toString();
     }
 
-    private Element append(Document doc, org.w3c.dom.Node parent, String name) {
-        Element child = doc.createElement(name);
-        parent.appendChild(child);
-        return child;
+    private Representation buildVideo(Video video, String url, boolean alternate) {
+        return buildRepresentation(video.track(), buildVideoFormat(video), url, alternate);
     }
 
-    private void attr(Element element, String name, String value) {
-        if (value != null && !value.isEmpty()) element.setAttribute(name, value);
+    static Format buildVideoFormat(Video video) {
+        Format.Builder format = buildTrackFormat(video.track()).setLabel(YouTubeFormats.hdrLabel(video)).setColorInfo(YouTubeFormats.colorInfo(video));
+        if (video.height() != null) format.setHeight(video.height());
+        if (video.width() != null) format.setWidth(video.width());
+        if (video.framerate() != null) format.setFrameRate(video.framerate());
+        return format.build();
     }
 
-    private void attr(Element element, String name, int value) {
-        if (value > 0) attr(element, name, String.valueOf(value));
+    private Representation buildAudio(Audio audio, String url) {
+        return buildRepresentation(audio.track(), buildAudioFormat(audio), url, false);
     }
+
+    static Format buildAudioFormat(Audio audio) {
+        Track track = audio.track();
+        Format.Builder format = buildTrackFormat(track);
+        String language = audio.locale() == null ? null : audio.locale().toLanguageTag();
+        format.setLanguage(language);
+        if (track.id() > 0 && audio.role() != null) {
+            String id = track.id() + ":" + (language == null ? C.LANGUAGE_UNDETERMINED : language) + ":" + audio.role().name();
+            format.setId(audio.channelCount() == null ? id : id + ":" + audio.channelCount());
+        }
+        if (audio.sampleRate() != null) format.setSampleRate(audio.sampleRate());
+        if (audio.channelCount() != null && audio.channelCount() > 0) format.setChannelCount(audio.channelCount());
+        format.setRoleFlags(audioRoleFlags(audio.role()));
+        return format.build();
+    }
+
+    private static int audioRoleFlags(@Nullable AudioRole role) {
+        if (role == null) return 0;
+        return switch (role) {
+            case ORIGINAL -> C.ROLE_FLAG_MAIN;
+            case DUBBED -> C.ROLE_FLAG_DUB;
+            case DESCRIPTIVE -> C.ROLE_FLAG_DESCRIBES_VIDEO;
+            case SECONDARY -> C.ROLE_FLAG_ALTERNATE;
+        };
+    }
+
+    private static Format.Builder buildTrackFormat(Track track) {
+        Format.Builder format = new Format.Builder().setContainerMimeType(track.mimeType()).setCodecs(track.codec());
+        if (track.id() > 0) format.setId(track.id());
+        if (track.bitrate() != null) format.setAverageBitrate(track.bitrate());
+        return format;
+    }
+
+    private Representation buildRepresentation(Track track, Format format, String url, boolean alternate) {
+        return new Representation(format, url, track.initStart(), track.initEnd(), track.indexStart(), track.indexEnd(), alternate);
+    }
+
+    private List<Sub> getSubtitles(Media info) {
+        List<Sub> subtitles = new ArrayList<>();
+        for (var item : info.subtitles()) if (MimeTypes.APPLICATION_TTML.equals(item.mimeType()) || MimeTypes.TEXT_VTT.equals(item.mimeType())) subtitles.add(Sub.from(item.label(), item.url(), item.language(), item.mimeType()));
+        return subtitles;
+    }
+
+    private record Playback(String url, @Nullable SabrSource sabr, @Nullable Url qualities) {
+        private Playback(String url, @Nullable SabrSource sabr) {
+            this(url, sabr, null);
+        }
+    }
+
+    private interface VideoSupport {
+        boolean test(Video video) throws MediaCodecUtil.DecoderQueryException;
+    }
+
+    private record AudioTrack(@Nullable Locale locale, @Nullable AudioRole role, @Nullable Integer channelCount) {}
 
     public record Parser(String url) implements Callable<List<Episode>> {
 
@@ -290,35 +321,10 @@ public class YouTube implements Source.Extractor {
         @Override
         public List<Episode> call() throws Exception {
             if (Thread.currentThread().isInterrupted()) throw new CancellationException();
-            List<Episode> episodes = readEpisodes(loadPlaylist());
+            List<Episode> episodes = new ArrayList<>();
+            for (var item : NewPipeRuntime.get().playlist(url)) episodes.add(Episode.create(item.name(), item.url()));
             if (episodes.isEmpty()) throw new ExtractException(ResUtil.getString(R.string.error_play_url));
             return episodes;
-        }
-
-        private YoutubePlaylistExtractor loadPlaylist() throws Exception {
-            ListLinkHandler handler = YoutubePlaylistLinkHandlerFactory.getInstance().fromUrl(url);
-            YoutubePlaylistExtractor extractor = new YoutubePlaylistExtractor(ServiceList.YouTube, handler);
-            extractor.forceLocalization(NewPipe.getPreferredLocalization());
-            extractor.fetchPage();
-            return extractor;
-        }
-
-        private List<Episode> readEpisodes(YoutubePlaylistExtractor extractor) throws Exception {
-            List<Episode> episodes = new ArrayList<>();
-            ListExtractor.InfoItemsPage<StreamInfoItem> page = extractor.getInitialPage();
-            while (true) {
-                if (Thread.currentThread().isInterrupted()) throw new CancellationException();
-                addEpisodes(episodes, page);
-                if (!page.hasNextPage()) return episodes;
-                page = extractor.getPage(page.getNextPage());
-            }
-        }
-
-        private void addEpisodes(List<Episode> episodes, ListExtractor.InfoItemsPage<StreamInfoItem> page) {
-            for (StreamInfoItem item : page.getItems()) {
-                if (item.getDuration() == -1) continue;
-                episodes.add(Episode.create(item.getName(), item.getUrl()));
-            }
         }
     }
 }

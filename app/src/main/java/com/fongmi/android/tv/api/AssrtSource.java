@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Pattern;
 
 import okhttp3.HttpUrl;
 import okhttp3.Request;
@@ -33,6 +34,7 @@ final class AssrtSource {
     private static final int PAGE_SIZE = 15;
     private static final int ERROR_BODY_LIMIT = 8192;
     private static final String BACKUP_HOST = "api.makedie.me";
+    private static final Pattern HTML_DOCUMENT = Pattern.compile("\\s*<(?:!doctype\\s+html|html)(?=[\\s>])", Pattern.CASE_INSENSITIVE);
 
     private static final HttpUrl SEARCH = HttpUrl.get("https://api.assrt.net/v1/sub/search");
     private static final HttpUrl DETAIL = HttpUrl.get("https://api.assrt.net/v1/sub/detail");
@@ -112,12 +114,18 @@ final class AssrtSource {
     }
 
     private static JsonObject readResult(Response response) throws IOException {
-        JsonObject root = readObject(readBody(response));
+        String body = readBody(response);
+        JsonObject root = readObject(body);
+        if (root == null && isHtmlDocument(body)) throw new UnavailableException(new IOException("Unexpected HTML from ASSRT API"));
         Integer status = apiStatus(root);
         if (status != null && status != 0) throw new ApiError(status, apiMessage(root, status));
         JsonElement rows = status == null ? null : subtitleRows(root);
         if (rows == null || (!rows.isJsonArray() && !rows.isJsonObject())) throw new IOException("Invalid ASSRT response");
         return root;
+    }
+
+    static boolean isHtmlDocument(String text) {
+        return HTML_DOCUMENT.matcher(text).lookingAt();
     }
 
     private static JsonObject readObject(String text) {

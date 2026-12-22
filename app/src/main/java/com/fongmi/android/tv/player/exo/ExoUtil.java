@@ -1,7 +1,6 @@
 package com.fongmi.android.tv.player.exo;
 
 import android.content.Context;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 
@@ -31,6 +30,7 @@ import androidx.media3.exoplayer.trackselection.DecodeTrackSelector;
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector;
 
 import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.player.media.MediaItemFactory;
 import com.fongmi.android.tv.player.track.TrackUtil;
 import com.fongmi.android.tv.setting.OutputSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
@@ -38,13 +38,17 @@ import com.fongmi.android.tv.setting.SpeedSetting;
 import com.github.catvod.utils.Auth;
 
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.Map;
-import java.util.stream.Collectors;
 
 public final class ExoUtil {
 
     public static ExoPlayer buildPlayer(DefaultPreloadManager.Builder preloadManagerBuilder, PriorityTaskManager priorityTaskManager) {
+        // Degraded: upstream sets setStuckRebufferingDetectionTimeoutMs
+        // (15s) on the private variant. Public media3 1.11.2 only has
+        // the coarser stuck-buffering detection (default 10 minutes),
+        // which also covers initial buffering; applying 15s there
+        // would kill slow-starting streams (e.g. loopback proxy
+        // sources that need ~12s to first frame), so the public
+        // default is kept and stuck rebuffering is not fast-failed.
         ExoPlayer.Builder playerBuilder = new ExoPlayer.Builder(App.get()).setSkipSilenceEnabled(SpeedSetting.isSkipSilence()).setPriorityTaskManager(priorityTaskManager);
         ExoPlayer player = preloadManagerBuilder.buildExoPlayer(playerBuilder);
         player.setAudioAttributes(AudioAttributes.DEFAULT, true);
@@ -62,19 +66,15 @@ public final class ExoUtil {
                 .build();
     }
 
-    public static Map<String, String> extractHeaders(MediaItem item) {
-        Bundle extras = item.requestMetadata.extras;
-        if (extras == null) return new HashMap<>();
-        return extras.keySet().stream().filter(key -> extras.getString(key) != null).collect(Collectors.toMap(key -> key, extras::getString));
-    }
-
     public static Auth.Context extractAuth(MediaItem item) {
-        return item.localConfiguration != null && item.localConfiguration.tag instanceof Auth.Context auth ? auth : null;
+        if (item.localConfiguration == null) return null;
+        Object tag = item.localConfiguration.tag;
+        if (tag instanceof MediaItemFactory.CmgTag cmg) return cmg.auth();
+        return tag instanceof Auth.Context auth ? auth : null;
     }
 
     static void configureTrackSelector(DecodeTrackSelector trackSelector) {
         DefaultTrackSelector.Parameters.Builder builder = trackSelector.buildUponParameters();
-        builder.setTunnelingEnabled(OutputSetting.isTunnelingEnabled());
         trackSelector.setParameters(TrackUtil.buildSelectionParameters(builder));
     }
 
@@ -82,8 +82,19 @@ public final class ExoUtil {
         return new ExoRenderersFactory(null, null, null, null, 0);
     }
 
-    static RenderersFactory buildRenderersFactory(AudioProcessor audioProcessor, TextOutput secondaryTextOutput, LibassPlaybackSession libassPlaybackSession, DecoderManager decoderManager, int motionFps, boolean decoderPrewarmingEnabled) {
-        return new ExoRenderersFactory(audioProcessor, secondaryTextOutput, libassPlaybackSession, decoderManager, motionFps).setEnableRuntimeUpdates(true).experimentalSetEnableMediaCodecVideoRendererPrewarming(decoderPrewarmingEnabled);
+    static RenderersFactory buildRenderersFactory(@Nullable AudioProcessor audioProcessor, @Nullable TextOutput secondaryTextOutput, @Nullable LibassPlaybackSession libassPlaybackSession, DecoderManager decoderManager, int motionFps, boolean decoderPrewarmingEnabled) {
+        // Upstream 5.9.8 configures the factory through private
+        // DefaultRenderersFactory setters (setSecondaryTextOutput,
+        // setAudioProcessors, LibassPlaybackSession
+        // .configureRendererFactory). Public media3 has none of
+        // those, so the 5.9.3 custom subclass below keeps doing the
+        // same wiring through the protected build*Renderers /
+        // buildAudioSink hooks; only the two setters that exist
+        // (shim setEnableRuntimeUpdates, public prewarming) are
+        // applied here.
+        return new ExoRenderersFactory(audioProcessor, secondaryTextOutput, libassPlaybackSession, decoderManager, motionFps)
+                .setEnableRuntimeUpdates(true)
+                .experimentalSetEnableMediaCodecVideoRendererPrewarming(decoderPrewarmingEnabled);
     }
 
     private static AudioSink buildAudioSink(Context context, boolean enableFloatOutput, boolean enableAudioOutputPlaybackParams, @Nullable AudioProcessor audioProcessor) {
@@ -106,7 +117,8 @@ public final class ExoUtil {
             if (decoderManager != null) setDecoderManager(decoderManager);
             setEnableDecoderFallback(true);
             setEnableSurfaceControlFrameRetention(true);
-            // Degraded: extension renderers OFF. The only ffmpeg/mpegh
+            // Degraded: extension renderers OFF (upstream turns them
+            // ON when no DecoderManager is set). The only ffmpeg/mpegh
             // decoder AARs available to this build are old binaries
             // compiled against a much older media3; loading them into
             // public media3 1.11.2 risks binary-incompatibility
@@ -119,10 +131,16 @@ public final class ExoUtil {
             setExtensionRendererMode(EXTENSION_RENDERER_MODE_OFF);
             setAudioPassthroughEnabled(OutputSetting.isAudioPassThrough());
             setDolbyVisionOutputPolicy(OutputSetting.getDolbyVisionOutputPolicy());
+            // Degraded: upstream also calls
+            // experimentalSetEnableDolbyVisionP7Fel(true); neither the
+            // public factory nor the shim has it, so Profile 7 FEL
+            // enhancement stays off (base-layer DV still applies).
         }
 
         @Override
         protected void buildAudioRenderers(@NonNull Context context, @ExtensionRendererMode int extensionRendererMode, @NonNull MediaCodecSelector mediaCodecSelector, boolean enableDecoderFallback, @NonNull AudioSink audioSink, @NonNull Handler eventHandler, @NonNull AudioRendererEventListener eventListener, @NonNull ArrayList<Renderer> out) {
+            // Upstream setEnableAudioDecoderFallback(false): audio
+            // renderers never fall back, video fallback stays on.
             super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, false, audioSink, eventHandler, eventListener, out);
         }
 

@@ -1,15 +1,23 @@
 package com.fongmi.android.tv.player.exo;
 
 import androidx.media3.common.PlaybackException;
+import androidx.media3.common.util.StuckPlayerException;
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException;
 
-import com.github.catvod.Proxy;
+import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.player.extractor.SabrSource;
+import com.fongmi.android.tv.utils.ResUtil;
+import com.fongmi.android.tv.utils.UrlUtil;
 
 import java.nio.charset.StandardCharsets;
 
 public class ExoErrorMessageProvider {
 
     public String get(PlaybackException e) {
+        // Upstream: a YouTube SABR verification failure gets its own
+        // actionable message, without the diagnostic suffix below.
+        var verification = SabrSource.verificationError(e);
+        if (verification != null) return ResUtil.getString(verification.isRequired() ? R.string.error_youtube_verification : R.string.error_youtube_pending);
         return describe(e) + diagnostic(e);
     }
 
@@ -34,7 +42,7 @@ public class ExoErrorMessageProvider {
 
     private String describe(PlaybackException e) {
         return switch (e.errorCode) {
-            case PlaybackException.ERROR_CODE_TIMEOUT -> "Timeout";
+            case PlaybackException.ERROR_CODE_TIMEOUT -> timeout(e);
             case PlaybackException.ERROR_CODE_UNSPECIFIED -> "Unspecified";
             case PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK -> "Failed Runtime Check";
             case PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> "IO Unspecified";
@@ -67,6 +75,11 @@ public class ExoErrorMessageProvider {
         };
     }
 
+    private String timeout(PlaybackException error) {
+        if (error.getCause() instanceof StuckPlayerException stuck && stuck.stuckType == StuckPlayerException.STUCK_BUFFERING_NO_PROGRESS) return ResUtil.getString(R.string.error_play_timeout);
+        return "Timeout";
+    }
+
     private String httpError(PlaybackException e) {
         for (Throwable cause = e.getCause(); cause != null; cause = cause.getCause()) {
             if (!(cause instanceof InvalidResponseCodeException error)) continue;
@@ -78,7 +91,7 @@ public class ExoErrorMessageProvider {
     }
 
     private String proxyMessage(InvalidResponseCodeException error) {
-        if (!error.dataSpec.uri.toString().startsWith(Proxy.getUrl(true) + "?")) return "";
+        if (!error.dataSpec.uri.toString().startsWith(UrlUtil.getProxyPrefix())) return "";
         boolean marked = error.headerFields.entrySet().stream().anyMatch(entry -> "X-TV-Proxy-Error".equalsIgnoreCase(entry.getKey()) && entry.getValue().contains("1"));
         boolean plain = error.headerFields.entrySet().stream().anyMatch(entry -> "Content-Type".equalsIgnoreCase(entry.getKey()) && entry.getValue().stream().anyMatch(value -> "text/plain".equalsIgnoreCase(value.split(";", 2)[0].trim())));
         if (!marked || !plain) return "";

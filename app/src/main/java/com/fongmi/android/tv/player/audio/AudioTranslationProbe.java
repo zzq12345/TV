@@ -101,13 +101,8 @@ public final class AudioTranslationProbe {
         long readyNanos = startNanos;
         int queued = 0;
         while (!cancelled && System.nanoTime() - startNanos < TIMEOUT_NANOS) {
-            int error = current.getError();
-            if (error != 0) return failed(testError(error));
-            boolean finished = current.isFinished();
-            long firstTranslationAtNanos = current.getFirstTranslationAtNanos();
-            long elapsedNanos = firstTranslationAtNanos == C.TIME_UNSET ? 0 : firstTranslationAtNanos - startNanos;
-            if (!completeSample && elapsedNanos > 0) return new Result("", elapsedNanos, 0);
-            if (finished) return completedResult(current, elapsedNanos);
+            Result result = pollResult(current, startNanos, completeSample);
+            if (result != null) return result;
             long nowNanos = System.nanoTime();
             if (!current.isReady()) {
                 readyNanos = nowNanos;
@@ -120,6 +115,17 @@ public final class AudioTranslationProbe {
             Thread.sleep(SAMPLE_INTERVAL_MS);
         }
         return failed(cancelled ? R.string.audio_translation_test_no_result : R.string.audio_translation_test_failed);
+    }
+
+    @Nullable
+    private Result pollResult(RealtimeAudioTranslation current, long startNanos, boolean completeSample) {
+        int error = current.getError();
+        if (error != 0) return failed(testError(error));
+        boolean finished = current.isFinished();
+        long firstTranslationAtNanos = current.getFirstTranslationAtNanos();
+        long elapsedNanos = firstTranslationAtNanos == C.TIME_UNSET ? 0 : firstTranslationAtNanos - startNanos;
+        if (!completeSample && elapsedNanos > 0) return new Result("", elapsedNanos, 0);
+        return finished ? completedResult(current, elapsedNanos) : null;
     }
 
     private Result completedResult(RealtimeAudioTranslation current, long elapsedNanos) {

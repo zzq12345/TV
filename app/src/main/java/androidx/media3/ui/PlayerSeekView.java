@@ -76,7 +76,24 @@ public class PlayerSeekView extends FrameLayout {
     @Nullable
     private LongSupplier durationSupplier;
     private boolean scrubbing;
+    private boolean scrubCanceled;
+    private boolean resumePlaybackOnScrub;
+    private boolean wasPlayingBeforeScrub;
+    @Nullable
+    private ScrubListener scrubListener;
     private boolean updateScheduled;
+
+    /**
+     * Scrub callbacks (5.9.8): scrubbing state changes for UI
+     * coordination, and external seeks when no player is bound
+     * (web playback drives the bar manually).
+     */
+    public interface ScrubListener {
+
+        void onScrubbingChanged(boolean scrubbing);
+
+        void onExternalSeek(long positionMs);
+    }
 
     public PlayerSeekView(Context context) {
         this(context, null);
@@ -93,20 +110,36 @@ public class PlayerSeekView extends FrameLayout {
             @Override
             public void onScrubStart(TimeBar timeBar, long position) {
                 scrubbing = true;
+                scrubCanceled = false;
+                wasPlayingBeforeScrub = player != null && player.isPlaying();
+                if (resumePlaybackOnScrub && wasPlayingBeforeScrub) player.pause();
                 setPositionText(position);
+                if (scrubListener != null) scrubListener.onScrubbingChanged(true);
             }
 
             @Override
             public void onScrubMove(TimeBar timeBar, long position) {
-                setPositionText(position);
+                if (!scrubCanceled) setPositionText(position);
             }
 
             @Override
             public void onScrubStop(TimeBar timeBar, long position, boolean canceled) {
+                boolean wasScrubbing = scrubbing;
                 scrubbing = false;
-                if (!canceled && player != null
+                boolean applySeek = !canceled && !scrubCanceled;
+                scrubCanceled = false;
+                if (applySeek && player != null
                         && player.isCommandAvailable(Player.COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM)) {
                     player.seekTo(position);
+                } else if (applySeek && player == null && scrubListener != null) {
+                    scrubListener.onExternalSeek(position);
+                }
+                if (resumePlaybackOnScrub && wasPlayingBeforeScrub && player != null) {
+                    player.play();
+                }
+                wasPlayingBeforeScrub = false;
+                if (wasScrubbing && scrubListener != null) {
+                    scrubListener.onScrubbingChanged(false);
                 }
                 updateFromPlayer();
             }
@@ -144,6 +177,74 @@ public class PlayerSeekView extends FrameLayout {
     public void setDurationSupplier(@Nullable LongSupplier durationSupplier) {
         this.durationSupplier = durationSupplier;
         updateFromPlayer();
+    }
+
+    /**
+     * 5.9.8 name for {@link #setDurationSupplier}: the supplier
+     * provides the duration to display (and seek within) instead of
+     * the player's own, e.g. the timeshift window or web playback
+     * duration.
+     */
+    public void setDisplayedDurationSupplier(@Nullable LongSupplier durationSupplier) {
+        setDurationSupplier(durationSupplier);
+    }
+
+    /** Registers scrub callbacks; see {@link ScrubListener}. */
+    public void setScrubListener(@Nullable ScrubListener scrubListener) {
+        this.scrubListener = scrubListener;
+    }
+
+    /** True while the user is scrubbing the seek bar. */
+    public boolean isScrubbing() {
+        return scrubbing;
+    }
+
+    /**
+     * Cancels an in-progress scrub without seeking: the bar and
+     * position text revert to the player's position, and the
+     * eventual scrub-stop from the time bar is ignored. Playback
+     * paused for the scrub is resumed when
+     * {@link #setResumePlaybackOnScrub} is on.
+     */
+    public void cancelScrubbing() {
+        if (!scrubbing) return;
+        scrubbing = false;
+        scrubCanceled = true;
+        if (resumePlaybackOnScrub && wasPlayingBeforeScrub && player != null) {
+            player.play();
+        }
+        wasPlayingBeforeScrub = false;
+        if (scrubListener != null) scrubListener.onScrubbingChanged(false);
+        updateFromPlayer();
+    }
+
+    /**
+     * When true, playback pauses while scrubbing and resumes on
+     * scrub stop (only if it was playing when the scrub started).
+     */
+    public void setResumePlaybackOnScrub(boolean resumePlaybackOnScrub) {
+        this.resumePlaybackOnScrub = resumePlaybackOnScrub;
+    }
+
+    /**
+     * Drives the bar from an external source (web playback) while
+     * no player is bound. Ignored for position while scrubbing so
+     * the user's scrub preview is not overwritten.
+     */
+    public void setExternalProgress(long positionMs, long bufferedPositionMs,
+                                    long durationMs) {
+        long duration = Math.max(0, durationMs);
+        timeBar.setDuration(duration);
+        if (!scrubbing) {
+            long position = Math.max(0, positionMs);
+            if (duration > 0) position = Math.min(position, duration);
+            timeBar.setPosition(position);
+            setPositionText(position);
+        }
+        long buffered = Math.max(0, bufferedPositionMs);
+        if (duration > 0) buffered = Math.min(buffered, duration);
+        timeBar.setBufferedPosition(buffered);
+        if (durationView != null) durationView.setText(formatTime(duration));
     }
 
     @Override

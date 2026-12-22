@@ -5,6 +5,7 @@ import androidx.annotation.StringRes;
 import androidx.media3.common.C;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.Tracks;
+import androidx.media3.common.util.TrackSelectionUtil;
 
 import com.fongmi.android.tv.R;
 
@@ -86,7 +87,7 @@ public enum AudioTranslationService {
         }
 
         public static Route resolve(AudioTranslationService service, boolean prefetch, @Nullable String language) {
-            if (service.isCustom()) return new Route(service, prefetch, languageTag(language));
+            if (service.isCustom() || prefetch && (service == OPENAI || service == CLOUDFLARE)) return new Route(service, prefetch, languageTag(language));
             if (prefetch || service.sourceLanguages().isEmpty()) return new Route(service, prefetch, "");
             String source = service.trackLanguage(language);
             return new Route(service, false, source.isEmpty() ? "auto" : source);
@@ -136,17 +137,8 @@ public enum AudioTranslationService {
 
     @Nullable
     public static String selectedAudioLanguage(Tracks tracks) {
-        TrackSelectionOverride selection = selectedAudioTrack(tracks);
+        TrackSelectionOverride selection = TrackSelectionUtil.getFirstSelectedTrack(tracks, C.TRACK_TYPE_AUDIO);
         return selection == null ? null : selection.mediaTrackGroup.getFormat(selection.trackIndices.get(0)).language;
-    }
-
-    @Nullable
-    public static TrackSelectionOverride selectedAudioTrack(Tracks tracks) {
-        for (Tracks.Group group : tracks.getGroups()) {
-            if (group.getType() != C.TRACK_TYPE_AUDIO || !group.isSelected()) continue;
-            for (int index = 0; index < group.length; index++) if (group.isTrackSelected(index)) return new TrackSelectionOverride(group.getMediaTrackGroup(), index);
-        }
-        return null;
     }
 
     public String trackLanguage(@Nullable String languageTag) {

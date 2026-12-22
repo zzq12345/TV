@@ -164,6 +164,18 @@ public class VodPlaybackState {
         return qualityPosition;
     }
 
+    VodPlayRequest createRequest(String key, Flag flag, Episode episode, long startPositionMs) {
+        int position = quality.getYouTubeDirectQuality() == null ? qualityPosition : 0;
+        return VodPlayRequest.create(key, flag, episode, builtin, position, startPositionMs);
+    }
+
+    void applyQuality(VodPlayRequest request, Result result) {
+        var url = result.getUrl();
+        if (url.getValues().isEmpty()) return;
+        if (result.getYouTubeDirectQuality() == null) url.set(request.getQualityPosition());
+        else request.applyYouTubeQuality(result);
+    }
+
     void setQualityPosition(int qualityPosition) {
         this.qualityPosition = qualityPosition;
     }
@@ -191,6 +203,7 @@ public class VodPlaybackState {
 
     void setPendingRequest(VodPlayRequest pendingRequest) {
         this.pendingRequest = pendingRequest;
+        this.qualityPosition = pendingRequest.getQualityPosition();
         this.playingRequest = null;
     }
 
@@ -200,6 +213,7 @@ public class VodPlaybackState {
 
     void setPlayingRequest(VodPlayRequest playingRequest) {
         this.playingRequest = playingRequest;
+        this.qualityPosition = quality.getYouTubeDirectQuality() == null ? playingRequest.getQualityPosition() : quality.getUrl().getPosition();
         this.pendingRequest = null;
     }
 
@@ -291,6 +305,10 @@ public class VodPlaybackState {
 
         boolean isPending() {
             return result == null;
+        }
+
+        boolean hasMediaPreload() {
+            return startPositionMs != C.TIME_UNSET;
         }
     }
 }
