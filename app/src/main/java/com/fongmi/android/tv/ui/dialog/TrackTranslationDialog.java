@@ -110,7 +110,7 @@ public final class TrackTranslationDialog {
     private Page rootPage(PlaybackState state) {
         List<Choice> choices = new ArrayList<>();
         if (!state.translating()) {
-            if (!SherpaModelManager.isInstalled()) {
+            if (!SherpaModelManager.isInstalled(AudioTranslationSetting.getSourceLanguagePack())) {
                 choices.add(new Choice(R.id.translationSetupService, activity.getString(R.string.audio_translation_local_model_download), this::openLocalTranslationSettings));
             } else if (state.service() != null || !state.enabled()) {
                 choices.add(new Choice(R.id.translationCurrentAudio, activity.getString(R.string.translation_local_speech_start), this::startLocalSpeech));
@@ -126,7 +126,7 @@ public final class TrackTranslationDialog {
             sheet.dismiss();
             return;
         }
-        if (!SherpaModelManager.isInstalled()) {
+        if (!SherpaModelManager.isInstalled(AudioTranslationSetting.getSourceLanguagePack())) {
             openLocalTranslationSettings();
             return;
         }
@@ -360,7 +360,7 @@ public final class TrackTranslationDialog {
 
     @StringRes
     private int localTranslationHelp(@Nullable AudioTranslationService service, boolean enabled) {
-        if (!SherpaModelManager.isInstalled()) return R.string.audio_translation_local_model_missing;
+        if (!SherpaModelManager.isInstalled(AudioTranslationSetting.getSourceLanguagePack())) return R.string.audio_translation_local_model_missing;
         if (!enabled) return R.string.translation_local_speech_disabled;
         if (service != null) return 0;
         if (!player.isAudioSubtitleTranslationPending()) {

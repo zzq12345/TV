@@ -2,70 +2,293 @@ package com.fongmi.android.tv.ui.custom;
 
 import android.content.Context;
 import android.view.LayoutInflater;
+import android.view.View;
 import android.view.ViewGroup;
-import android.widget.Button;
+import android.widget.Toast;
 
+import androidx.annotation.StringRes;
+
+import com.fongmi.android.tv.App;
 import com.fongmi.android.tv.R;
-import com.fongmi.android.tv.databinding.ViewTranslationServiceBinding;
+import com.fongmi.android.tv.databinding.ViewLocalSpeechTranslationSettingsBinding;
 import com.fongmi.android.tv.player.audio.AudioTranslationService;
+import com.fongmi.android.tv.player.audio.SherpaModelManager;
 import com.fongmi.android.tv.setting.AudioTranslationSetting;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
+import java.io.IOException;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.IntConsumer;
 
 /**
- * Settings for local sherpa-onnx speech translation: the only
- * translation left. Shows just the enable switch, the recognition
- * model status/download/delete (via {@link AudioTranslationServiceForm}
- * for {@link AudioTranslationService#LOCAL}, which has no credentials)
- * and the target language. The old subtitle-translation and
- * audio-translation service lists and API-key forms are gone.
+ * "Realtime speech subtitles and translation" settings, written for
+ * this app: an enable switch for playback-audio recognition, a
+ * recognition-language (language pack) picker with download/delete,
+ * the subtitle target language, the translation backend and the
+ * subtitle display mode.
+ *
+ * <p>Every choice is a draft held in this object; nothing is
+ * persisted until the user presses "Save and apply". Downloading or
+ * deleting a language pack is the one immediate action, because it
+ * manages files on disk rather than a preference.
  */
 public final class LocalSpeechTranslationSettings {
 
-    private final Context context;
-    private final Button targetLanguage;
-    private final AudioTranslationServiceForm form;
+    private static final List<String> BACKENDS = List.of(AudioTranslationSetting.BACKEND_FREE, AudioTranslationSetting.BACKEND_OFF);
+    private static final List<String> DISPLAY_MODES = List.of(AudioTranslationSetting.DISPLAY_BILINGUAL, AudioTranslationSetting.DISPLAY_TRANSLATED, AudioTranslationSetting.DISPLAY_ORIGINAL);
+    // Simplified Chinese first, then Traditional Chinese, then English:
+    // the two Chinese variants are the point of this setting, so they
+    // are listed explicitly instead of relying on locale display names.
+    private static final List<String> TARGET_LANGUAGES = List.of("zh-CN", "zh-TW", "en");
 
-    public LocalSpeechTranslationSettings(ViewGroup container, Button targetLanguage) {
+    private final Context context;
+    private final ViewLocalSpeechTranslationSettingsBinding binding;
+
+    private boolean draftEnabled;
+    private String draftSourcePack;
+    private String draftTargetLanguage;
+    private String draftBackend;
+    private String draftDisplayMode;
+
+    private boolean closed;
+    private boolean downloading;
+    private int downloadPercent;
+
+    public LocalSpeechTranslationSettings(ViewGroup container) {
         this.context = container.getContext();
-        this.targetLanguage = targetLanguage;
-        ViewTranslationServiceBinding binding = ViewTranslationServiceBinding.inflate(LayoutInflater.from(context), container, true);
-        form = new AudioTranslationServiceForm(binding, AudioTranslationService.LOCAL);
-        // No save button on this page: persist the switch immediately.
-        binding.translationEnabled.setOnCheckedChangeListener((button, checked) -> AudioTranslationSetting.putEnabled(AudioTranslationService.LOCAL, checked));
-        targetLanguage.setOnClickListener(view -> chooseTargetLanguage());
-        refreshTargetLanguage();
+        binding = ViewLocalSpeechTranslationSettingsBinding.inflate(LayoutInflater.from(context), container, true);
+        draftEnabled = AudioTranslationSetting.getOption(AudioTranslationService.LOCAL).enabled();
+        draftSourcePack = AudioTranslationSetting.getSourceLanguagePack();
+        draftTargetLanguage = AudioTranslationSetting.getTargetLanguage();
+        if (!TARGET_LANGUAGES.contains(draftTargetLanguage)) draftTargetLanguage = "zh-CN";
+        draftBackend = AudioTranslationSetting.getTranslationBackend();
+        draftDisplayMode = AudioTranslationSetting.getSubtitleDisplayMode();
+        // A download started on a previous visit may still be running.
+        downloading = SherpaModelManager.isDownloading();
+        bind();
+        refresh();
     }
 
-    private void refreshTargetLanguage() {
-        targetLanguage.setText(context.getString(R.string.translation_target_language, languageName(AudioTranslationSetting.getTargetLanguage())));
+    private void bind() {
+        binding.localSpeechEnabled.setChecked(draftEnabled);
+        binding.localSpeechEnabled.setOnCheckedChangeListener((button, checked) -> draftEnabled = checked);
+        binding.localSpeechEnabledRow.setOnClickListener(view -> binding.localSpeechEnabled.performClick());
+        binding.localSpeechSourceLanguage.setOnClickListener(view -> chooseSourcePack());
+        binding.localSpeechPackDownload.setOnClickListener(view -> onPackDownload());
+        binding.localSpeechPackDelete.setOnClickListener(view -> onPackDelete());
+        binding.localSpeechTargetLanguage.setOnClickListener(view -> chooseTargetLanguage());
+        binding.localSpeechBackend.setOnClickListener(view -> chooseBackend());
+        binding.localSpeechDisplayMode.setOnClickListener(view -> chooseDisplayMode());
+        binding.localSpeechSave.setOnClickListener(view -> save());
+    }
+
+    /** First remote-control stop: the enable switch. */
+    public void requestInitialFocus() {
+        binding.localSpeechEnabled.requestFocus();
+    }
+
+    public void close() {
+        // Do not cancel a running download: it keeps going in the
+        // background and the pack is ready next time this page opens.
+        closed = true;
+    }
+
+    private void save() {
+        AudioTranslationSetting.putEnabled(AudioTranslationService.LOCAL, draftEnabled);
+        AudioTranslationSetting.putSourceLanguagePack(draftSourcePack);
+        AudioTranslationSetting.putTargetLanguage(draftTargetLanguage);
+        AudioTranslationSetting.putTranslationBackend(draftBackend);
+        AudioTranslationSetting.putSubtitleDisplayMode(draftDisplayMode);
+        boolean packMissing = draftEnabled && !SherpaModelManager.isInstalled(draftSourcePack);
+        int message = packMissing ? R.string.local_speech_saved_pack_missing : R.string.local_speech_saved;
+        Toast.makeText(context, message, packMissing ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT).show();
+    }
+
+    private void chooseSourcePack() {
+        List<String> packs = AudioTranslationSetting.SOURCE_LANGUAGE_PACKS;
+        choose(R.string.local_speech_choose_source, packs, this::sourcePackName, draftSourcePack, which -> {
+            draftSourcePack = packs.get(which);
+            hidePackFeedback();
+            refresh();
+        });
     }
 
     private void chooseTargetLanguage() {
-        List<String> languages = AudioTranslationService.TARGET_LANGUAGES;
-        CharSequence[] names = languages.stream().map(this::languageName).toArray(CharSequence[]::new);
-        int selected = languages.indexOf(AudioTranslationSetting.getTargetLanguage());
+        choose(R.string.local_speech_choose_target, TARGET_LANGUAGES, this::targetLanguageName, draftTargetLanguage, which -> {
+            draftTargetLanguage = TARGET_LANGUAGES.get(which);
+            refresh();
+        });
+    }
+
+    private void chooseBackend() {
+        choose(R.string.local_speech_choose_backend, BACKENDS, this::backendName, draftBackend, which -> {
+            draftBackend = BACKENDS.get(which);
+            refresh();
+        });
+    }
+
+    private void chooseDisplayMode() {
+        choose(R.string.local_speech_choose_display, DISPLAY_MODES, this::displayModeName, draftDisplayMode, which -> {
+            draftDisplayMode = DISPLAY_MODES.get(which);
+            refresh();
+        });
+    }
+
+    private void choose(@StringRes int title, List<String> values, java.util.function.Function<String, String> name, String selected, IntConsumer onPicked) {
+        CharSequence[] names = values.stream().map(name).toArray(CharSequence[]::new);
         new MaterialAlertDialogBuilder(context)
-                .setTitle(R.string.content_translation_language)
-                .setSingleChoiceItems(names, selected, (dialog, which) -> {
-                    AudioTranslationSetting.putTargetLanguage(languages.get(which));
-                    refreshTargetLanguage();
+                .setTitle(title)
+                .setSingleChoiceItems(names, values.indexOf(selected), (dialog, which) -> {
+                    onPicked.accept(which);
                     dialog.dismiss();
                 })
                 .show();
     }
 
-    private String languageName(String code) {
+    private void onPackDownload() {
+        if (downloading) {
+            SherpaModelManager.cancelDownload();
+            watchDownloadEnd();
+            return;
+        }
+        String pack = draftSourcePack;
+        downloading = true;
+        downloadPercent = 0;
+        hidePackFeedback();
+        refresh();
+        new Thread(() -> downloadPack(pack), "Sherpa language pack download").start();
+    }
+
+    private void downloadPack(String pack) {
+        IOException failure = null;
+        try {
+            SherpaModelManager.download(pack, (downloaded, total) -> App.post(() -> showDownloadProgress(downloaded, total)));
+        } catch (IOException e) {
+            failure = e;
+        }
+        IOException result = failure;
+        App.post(() -> {
+            downloading = false;
+            if (closed) return;
+            refresh();
+            if (result != null && !SherpaModelManager.isInstalled(pack)) showPackFeedback(R.string.local_speech_pack_download_failed);
+        });
+    }
+
+    /** After cancelling a download this page did not start, wait for it to actually stop. */
+    private void watchDownloadEnd() {
+        new Thread(() -> {
+            while (SherpaModelManager.isDownloading()) {
+                try {
+                    Thread.sleep(200);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+            }
+            App.post(() -> {
+                downloading = false;
+                if (!closed) refresh();
+            });
+        }, "Sherpa language pack download watch").start();
+    }
+
+    private void showDownloadProgress(long downloaded, long total) {
+        if (closed || !downloading) return;
+        long expected = total > 0 ? total : SherpaModelManager.downloadBytes(draftSourcePack);
+        downloadPercent = expected > 0 ? (int) Math.min(100, downloaded * 100 / expected) : 0;
+        binding.localSpeechPackProgress.setVisibility(View.VISIBLE);
+        binding.localSpeechPackProgress.setProgress(downloadPercent);
+        binding.localSpeechPackStatus.setText(context.getString(R.string.local_speech_pack_downloading, sourcePackName(draftSourcePack), downloadPercent));
+    }
+
+    private void onPackDelete() {
+        if (downloading) return;
+        hidePackFeedback();
+        if (SherpaModelManager.delete(draftSourcePack)) refresh();
+        else showPackFeedback(R.string.local_speech_pack_delete_failed);
+    }
+
+    private void refresh() {
+        binding.localSpeechSourceLanguage.setText(context.getString(R.string.local_speech_source_language, sourcePackName(draftSourcePack)));
+        binding.localSpeechTargetLanguage.setText(context.getString(R.string.local_speech_target_language, targetLanguageName(draftTargetLanguage)));
+        binding.localSpeechBackend.setText(context.getString(R.string.local_speech_backend, backendName(draftBackend)));
+        binding.localSpeechDisplayMode.setText(context.getString(R.string.local_speech_display_mode, displayModeName(draftDisplayMode)));
+        refreshPack();
+    }
+
+    private void refreshPack() {
+        boolean installed = SherpaModelManager.isInstalled(draftSourcePack);
+        String packName = sourcePackName(draftSourcePack);
+        if (downloading) {
+            binding.localSpeechPackStatus.setText(context.getString(R.string.local_speech_pack_downloading, packName, downloadPercent));
+            binding.localSpeechPackProgress.setVisibility(View.VISIBLE);
+            binding.localSpeechPackProgress.setProgress(downloadPercent);
+        } else {
+            binding.localSpeechPackProgress.setVisibility(View.GONE);
+            if (installed) {
+                binding.localSpeechPackStatus.setText(context.getString(R.string.local_speech_pack_installed, packName, formatBytes(SherpaModelManager.installedBytes(draftSourcePack))));
+            } else {
+                long bytes = SherpaModelManager.downloadBytes(draftSourcePack);
+                binding.localSpeechPackStatus.setText(bytes > 0
+                        ? context.getString(R.string.local_speech_pack_not_installed, packName, formatBytes(bytes))
+                        : context.getString(R.string.local_speech_pack_not_installed_no_size, packName));
+            }
+        }
+        binding.localSpeechSourceLanguage.setEnabled(!downloading);
+        binding.localSpeechPackDownload.setText(downloading ? R.string.audio_translation_local_model_cancel : R.string.local_speech_pack_download);
+        binding.localSpeechPackDownload.setEnabled(downloading || !installed);
+        binding.localSpeechPackDelete.setEnabled(!downloading && installed);
+    }
+
+    private void showPackFeedback(@StringRes int message) {
+        binding.localSpeechPackFeedback.setText(message);
+        binding.localSpeechPackFeedback.setVisibility(View.VISIBLE);
+    }
+
+    private void hidePackFeedback() {
+        binding.localSpeechPackFeedback.setVisibility(View.GONE);
+    }
+
+    private String sourcePackName(String pack) {
+        int name = switch (pack) {
+            case "zh" -> R.string.local_speech_source_zh;
+            case "en" -> R.string.local_speech_source_en;
+            case "fr" -> R.string.local_speech_source_fr;
+            case "es" -> R.string.local_speech_source_es;
+            case "ja" -> R.string.local_speech_source_ja;
+            case "de" -> R.string.local_speech_source_de;
+            case "ko" -> R.string.local_speech_source_ko;
+            default -> R.string.local_speech_source_zh_en;
+        };
+        return context.getString(name);
+    }
+
+    private String targetLanguageName(String code) {
         return switch (code) {
-            case "zh-TW" -> context.getString(R.string.content_translation_traditional_chinese);
             case "zh-CN" -> context.getString(R.string.content_translation_simplified_chinese);
+            case "zh-TW" -> context.getString(R.string.content_translation_traditional_chinese);
             default -> Locale.forLanguageTag(code).getDisplayName(context.getResources().getConfiguration().getLocales().get(0));
         };
     }
 
-    public void close() {
-        form.close();
+    private String backendName(String backend) {
+        return context.getString(AudioTranslationSetting.BACKEND_OFF.equals(backend) ? R.string.local_speech_backend_off : R.string.local_speech_backend_free);
+    }
+
+    private String displayModeName(String mode) {
+        int name = switch (mode) {
+            case AudioTranslationSetting.DISPLAY_TRANSLATED -> R.string.local_speech_display_translated;
+            case AudioTranslationSetting.DISPLAY_ORIGINAL -> R.string.local_speech_display_original;
+            default -> R.string.local_speech_display_bilingual;
+        };
+        return context.getString(name);
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes >= 1_000_000_000L) return String.format(Locale.getDefault(), "%.1f GB", bytes / 1_000_000_000.0);
+        if (bytes >= 1_000_000L) return String.format(Locale.getDefault(), "%.0f MB", bytes / 1_000_000.0);
+        return String.format(Locale.getDefault(), "%.0f KB", bytes / 1_000.0);
     }
 }

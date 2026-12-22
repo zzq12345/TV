@@ -164,7 +164,7 @@ public final class AudioTranslationServiceForm {
         binding.localModel.setVisibility(View.VISIBLE);
         binding.localModelDownload.setOnClickListener(view -> onLocalModelAction());
         binding.localModelDelete.setOnClickListener(view -> {
-            if (SherpaModelManager.delete()) refreshLocalModel();
+            if (SherpaModelManager.delete(AudioTranslationSetting.getSourceLanguagePack())) refreshLocalModel();
         });
         refreshLocalModel();
     }
@@ -182,7 +182,7 @@ public final class AudioTranslationServiceForm {
     private void downloadLocalModel() {
         IOException failure = null;
         try {
-            SherpaModelManager.download((downloaded, total) -> App.post(() -> showLocalProgress(downloaded, total)));
+            SherpaModelManager.download(AudioTranslationSetting.getSourceLanguagePack(), (downloaded, total) -> App.post(() -> showLocalProgress(downloaded, total)));
         } catch (IOException e) {
             failure = e;
         }
@@ -191,7 +191,7 @@ public final class AudioTranslationServiceForm {
             downloading = false;
             if (closed) return;
             refreshLocalModel();
-            if (result != null && !SherpaModelManager.isInstalled()) {
+            if (result != null && !SherpaModelManager.isInstalled(AudioTranslationSetting.getSourceLanguagePack())) {
                 showFeedback(binding.getRoot().getContext().getString(R.string.audio_translation_local_model_download_failed), true);
             }
         });
@@ -206,11 +206,11 @@ public final class AudioTranslationServiceForm {
     }
 
     private void refreshLocalModel() {
-        boolean installed = SherpaModelManager.isInstalled();
+        boolean installed = SherpaModelManager.isInstalled(AudioTranslationSetting.getSourceLanguagePack());
         Context context = binding.getRoot().getContext();
         if (!downloading) binding.localModelProgress.setVisibility(View.GONE);
         binding.localModelStatus.setText(installed
-                ? context.getString(R.string.audio_translation_local_model_installed, formatMegabytes(SherpaModelManager.installedBytes()))
+                ? context.getString(R.string.audio_translation_local_model_installed, formatMegabytes(SherpaModelManager.installedBytes(AudioTranslationSetting.getSourceLanguagePack())))
                 : context.getString(R.string.audio_translation_local_description));
         binding.localModelDownload.setText(downloading ? R.string.audio_translation_local_model_cancel : R.string.audio_translation_local_model_download);
         binding.localModelDownload.setVisibility(installed && !downloading ? View.GONE : View.VISIBLE);

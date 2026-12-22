@@ -13,10 +13,9 @@ import com.fongmi.android.tv.ui.base.BaseFragment;
 import com.fongmi.android.tv.ui.custom.LocalSpeechTranslationSettings;
 
 /**
- * Local speech translation settings. The subtitle-translation and
- * audio-translation cloud service lists (and their API-key forms)
- * were removed; only the on-device sherpa-onnx model and the
- * target language remain.
+ * Realtime speech subtitles and translation settings: on-device
+ * recognition language packs, target language, translation backend
+ * and subtitle display. The old cloud service lists are gone.
  */
 public final class TranslationServicesFragment extends BaseFragment {
 
@@ -38,7 +37,7 @@ public final class TranslationServicesFragment extends BaseFragment {
 
     @Override
     protected void initView() {
-        settings = new LocalSpeechTranslationSettings(binding.localTranslationContent, binding.localTranslationTargetLanguage);
+        settings = new LocalSpeechTranslationSettings(binding.localTranslationContent);
         if (requireActivity() instanceof TranslationServicesActivity activity) {
             binding.toolbar.setNavigationIcon(androidx.appcompat.R.drawable.abc_ic_ab_back_material);
             binding.toolbar.setNavigationContentDescription(androidx.appcompat.R.string.abc_action_bar_up_description);

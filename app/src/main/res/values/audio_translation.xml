@@ -63,4 +63,41 @@
 
     <string name="translation_local_speech_disabled">Local speech translation is off. Turn it on to translate speech on this device, no subtitles needed.</string>
 
+    <string name="local_speech_title">Realtime speech subtitles and translation</string>
+    <string name="local_speech_description">Recognize the playing audio on this device and show realtime subtitles, optionally translated. Changes take effect after you save and apply them.</string>
+    <string name="local_speech_enable">Enable playback audio recognition</string>
+    <string name="local_speech_choose_source">Choose recognition language</string>
+    <string name="local_speech_source_language">Recognition language · %1$s</string>
+    <string name="local_speech_source_zh_en">Chinese and English</string>
+    <string name="local_speech_source_zh">Chinese</string>
+    <string name="local_speech_source_en">English</string>
+    <string name="local_speech_source_fr">French</string>
+    <string name="local_speech_source_es">Spanish</string>
+    <string name="local_speech_source_ja">Japanese</string>
+    <string name="local_speech_source_de">German</string>
+    <string name="local_speech_source_ko">Korean</string>
+    <string name="local_speech_pack_installed">%1$s language pack: installed (%2$s)</string>
+    <string name="local_speech_pack_not_installed">%1$s language pack: not downloaded (download about %2$s)</string>
+    <string name="local_speech_pack_not_installed_no_size">%1$s language pack: not downloaded</string>
+    <string name="local_speech_pack_downloading">Downloading the %1$s language pack… %2$d%%</string>
+    <string name="local_speech_pack_download">Download language pack</string>
+    <string name="local_speech_pack_delete">Delete language pack</string>
+    <string name="local_speech_pack_download_failed">Language pack download failed. Check the connection and try again.</string>
+    <string name="local_speech_pack_delete_failed">Could not delete the language pack. Try again.</string>
+    <string name="local_speech_choose_target">Choose subtitle translation language</string>
+    <string name="local_speech_target_language">Subtitle translation language · %1$s</string>
+    <string name="local_speech_choose_backend">Choose translation backend</string>
+    <string name="local_speech_backend">Translation backend · %1$s</string>
+    <string name="local_speech_backend_free">Free backend</string>
+    <string name="local_speech_backend_off">Off (show recognized original only)</string>
+    <string name="local_speech_backend_description">The free backend translates the recognized text with free online services, no API key needed. Turning it off shows only the recognized original text.</string>
+    <string name="local_speech_choose_display">Choose subtitle display</string>
+    <string name="local_speech_display_mode">Subtitle display · %1$s</string>
+    <string name="local_speech_display_bilingual">Bilingual</string>
+    <string name="local_speech_display_translated">Translation only</string>
+    <string name="local_speech_display_original">Original only</string>
+    <string name="local_speech_save_apply">Save and apply</string>
+    <string name="local_speech_saved">Saved and applied.</string>
+    <string name="local_speech_saved_pack_missing">Saved. Download the selected language pack before recognition can start.</string>
+
 </resources>

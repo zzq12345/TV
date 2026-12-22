@@ -11,7 +11,9 @@ import androidx.media3.common.audio.TimedPcmBuffer;
 import androidx.media3.common.util.TimestampConsumer;
 
 import com.fongmi.android.tv.R;
+import com.fongmi.android.tv.player.audio.SherpaModelManager.LanguagePack;
 import com.fongmi.android.tv.player.subtitle.FreeTextTranslation;
+import com.fongmi.android.tv.setting.AudioTranslationSetting;
 import com.github.catvod.utils.Trans;
 import com.k2fsa.sherpa.onnx.OnlineRecognizer;
 import com.k2fsa.sherpa.onnx.OnlineStream;
@@ -27,11 +29,19 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Local realtime speech translation: on-device sherpa-onnx streaming
- * ASR (zh/en zipformer) for recognition, then
+ * ASR (the selected {@link LanguagePack}) for recognition, then
  * {@link FreeTextTranslation} for the final segment text. No API key
  * and no audio leaves the device; only final segment text is sent to
  * the free translation endpoint, and mostly-Chinese segments skip
  * that call entirely (simplified/traditional conversion is local).
+ *
+ * <p>Settings are read live, not snapshotted at construction: the
+ * source language pack is re-checked on every pump (switching
+ * recognizers mid-playback when the new pack is downloaded, keeping
+ * the old one otherwise), and the translation backend, subtitle
+ * display mode and target language (zh-CN/zh-TW) are re-read for
+ * every final segment, so changes saved during playback apply to
+ * the next segment.
  *
  * <p>Threading: one worker thread owns the recognizer stream, the
  * encoder and all segment state. {@link #close(String)} only bumps
@@ -72,7 +82,8 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
 
     private final TimedPcmBuffer queue;
     private final AudioFormat format;
-    private final String targetLanguage;
+    /** Fallback only; the live target language is read per final segment. */
+    private final String initialTargetLanguage;
     private final boolean collectTranscript;
     private final int sessionId = NEXT_SESSION.incrementAndGet();
     private final long openedAtMs = SystemClock.elapsedRealtime();
@@ -93,7 +104,10 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     private volatile boolean ready;
     private volatile long firstTranslationAtNanos = C.TIME_UNSET;
 
-    // Worker-thread only below.
+    // Worker-thread only below (currentPackCode is set in the
+    // constructor before the worker starts).
+    private String currentPackCode;
+    @Nullable private String warnedPackCode;
     @Nullable private OnlineRecognizer recognizer;
     @Nullable private OnlineStream stream;
     private Pcm16MonoConverter encoder;
@@ -106,14 +120,15 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     LocalSherpaAudioTranslation(AudioTranslationService.Selection selection, TimedPcmBuffer queue, AudioFormat format, boolean collectTranscript) {
         this.queue = queue;
         this.format = format;
-        this.targetLanguage = selection.targetLanguage();
+        this.initialTargetLanguage = selection.targetLanguage();
         this.collectTranscript = collectTranscript;
         this.encoder = new Pcm16MonoConverter(format, SAMPLE_RATE);
-        if (!SherpaModelManager.isInstalled()) {
+        this.currentPackCode = LanguagePack.fromCode(AudioTranslationSetting.getSourceLanguagePack()).code;
+        if (!SherpaModelManager.isInstalled(currentPackCode)) {
             // Default path must say what is wrong, not fail silently
             // or spin in a loading state that can never complete.
             sessionState.set(R.string.audio_translation_local_model_missing);
-            Log.w(TAG, logPrefix() + " stage=model_missing");
+            Log.w(TAG, logPrefix() + " stage=model_missing pack=" + currentPackCode);
             worker.shutdown();
             return;
         }
@@ -273,6 +288,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     }
 
     private void pump(int gen) {
+        if (!isFinishing()) checkLanguagePack(gen);
         if (!ensureRecognizer(gen)) return;
         boolean finishing = isFinishing();
         if (!finishing && playbackPositionUs == C.TIME_UNSET) return;
@@ -296,15 +312,80 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         if (isActive(gen) && isFinishing() && queue.peek() == null) drainFinish(gen);
     }
 
+    /**
+     * Applies a source-language change made during playback. The
+     * new pack's recognizer is acquired before the old one is
+     * released, so a load failure (or a pack that was never
+     * downloaded) keeps the current recognizer running instead of
+     * killing the session. Pending PCM is kept and fed to the new
+     * recognizer; only the in-progress segment is dropped.
+     */
+    private void checkLanguagePack(int gen) {
+        String selected = LanguagePack.fromCode(AudioTranslationSetting.getSourceLanguagePack()).code;
+        if (selected.equals(currentPackCode)) {
+            warnedPackCode = null;
+            return;
+        }
+        if (!SherpaModelManager.isInstalled(selected)) {
+            if (!selected.equals(warnedPackCode)) {
+                warnedPackCode = selected;
+                Log.w(TAG, logPrefix() + " stage=pack_switch_skipped pack=" + selected + " reason=not_downloaded current=" + currentPackCode);
+            }
+            return;
+        }
+        if (stream == null) {
+            // Nothing loaded yet; ensureRecognizer picks the new pack up.
+            Log.i(TAG, logPrefix() + " stage=pack_switched from=" + currentPackCode + " to=" + selected);
+            currentPackCode = selected;
+            warnedPackCode = null;
+            return;
+        }
+        OnlineRecognizer next;
+        try {
+            next = SherpaRecognizerPool.acquire(selected);
+        } catch (IOException e) {
+            if (!selected.equals(warnedPackCode)) {
+                warnedPackCode = selected;
+                Log.w(TAG, logPrefix() + " stage=pack_switch_failed pack=" + selected + " failure=" + e.getMessage() + " current=" + currentPackCode);
+            }
+            return;
+        }
+        if (!isActive(gen)) {
+            SherpaRecognizerPool.release(next);
+            return;
+        }
+        OnlineStream nextStream;
+        synchronized (next) {
+            nextStream = next.createStream();
+        }
+        OnlineRecognizer previous = recognizer;
+        OnlineStream previousStream = stream;
+        recognizer = next;
+        stream = nextStream;
+        if (previous != null) {
+            if (previousStream != null) {
+                synchronized (previous) {
+                    previousStream.release();
+                }
+            }
+            SherpaRecognizerPool.release(previous);
+        }
+        Log.i(TAG, logPrefix() + " stage=pack_switched from=" + currentPackCode + " to=" + selected);
+        currentPackCode = selected;
+        warnedPackCode = null;
+        partialText = "";
+        captions.finishSegment();
+    }
+
     private boolean ensureRecognizer(int gen) {
         if (stream != null) return true;
         try {
-            recognizer = SherpaRecognizerPool.acquire();
+            recognizer = SherpaRecognizerPool.acquire(currentPackCode);
         } catch (IOException e) {
-            int resource = SherpaModelManager.isInstalled()
+            int resource = SherpaModelManager.isInstalled(currentPackCode)
                     ? R.string.audio_translation_local_failed
                     : R.string.audio_translation_local_model_missing;
-            Log.w(TAG, logPrefix() + " stage=model_load failure=" + e.getMessage());
+            Log.w(TAG, logPrefix() + " stage=model_load pack=" + currentPackCode + " failure=" + e.getMessage());
             fail(resource, "model_load");
             return false;
         }
@@ -313,7 +394,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         }
         if (!isActive(gen)) return false;
         ready = true;
-        Log.i(TAG, logPrefix() + " stage=ready");
+        Log.i(TAG, logPrefix() + " stage=ready pack=" + currentPackCode);
         return true;
     }
 
@@ -369,35 +450,68 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
             captions.finishSegment();
             return;
         }
-        String translated = translateSegment(source);
+        // Backend, display mode and target language are read for
+        // every final segment so changes saved during playback
+        // (including zh-CN/zh-TW) apply immediately.
+        String backend = normalizeBackend(AudioTranslationSetting.getTranslationBackend());
+        String mode = normalizeDisplayMode(AudioTranslationSetting.getSubtitleDisplayMode());
+        String targetLanguage = AudioTranslationSetting.getTargetLanguage();
+        if (targetLanguage == null || targetLanguage.isBlank()) targetLanguage = initialTargetLanguage;
+        @Nullable String translated = "off".equals(backend) || "original".equals(mode)
+                ? null
+                : translateSegment(source, targetLanguage);
         if (!isActive(gen)) return;
-        captions.update(translated, lastFedEndUs, SystemClock.elapsedRealtime(), AudioTranslationProtocol.Type.FINAL);
+        String display;
+        if (translated == null || "original".equals(mode)) {
+            // Backend off (or original-only): show the recognized text.
+            display = source;
+        } else if ("translated".equals(mode) || translated.equals(source)) {
+            display = translated;
+        } else {
+            display = translated + "\n" + source;
+        }
+        captions.update(display, lastFedEndUs, SystemClock.elapsedRealtime(), AudioTranslationProtocol.Type.FINAL);
         captions.finishSegment();
-        if (collectTranscript) transcript.add(translated);
+        if (collectTranscript) transcript.add(translated != null ? translated : source);
         if (firstTranslationAtNanos == C.TIME_UNSET) {
             firstTranslationAtNanos = System.nanoTime();
             Log.i(TAG, logPrefix() + " stage=first_caption");
         }
     }
 
-    private String translateSegment(String source) {
-        if (isChineseTarget() && cjkRatio(source) >= CJK_SKIP_RATIO) return convertForTarget(source);
+    private String translateSegment(String source, String targetLanguage) {
+        if (isChineseTarget(targetLanguage) && cjkRatio(source) >= CJK_SKIP_RATIO) return convertForTarget(source, targetLanguage);
         try {
             String translated = FreeTextTranslation.translate(source, targetLanguage, TRANSLATE_TIMEOUT_MS);
-            if (translated != null && !translated.isBlank()) return convertForTarget(translated.strip());
+            if (translated != null && !translated.isBlank()) return convertForTarget(translated.strip(), targetLanguage);
             Log.w(TAG, logPrefix() + " stage=translate_empty");
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, logPrefix() + " stage=translate_failed failure=" + e.getClass().getSimpleName());
         }
         // Never lose the segment: show the recognized text as-is.
-        return convertForTarget(source);
+        return convertForTarget(source, targetLanguage);
     }
 
-    private boolean isChineseTarget() {
+    /** Unknown values keep the previous behaviour: free translation on. */
+    private static String normalizeBackend(@Nullable String backend) {
+        return backend != null && "off".equalsIgnoreCase(backend.strip()) ? "off" : "free";
+    }
+
+    /** Unknown values fall back to bilingual (translated + original). */
+    private static String normalizeDisplayMode(@Nullable String mode) {
+        if (mode == null) return "bilingual";
+        String normalized = mode.strip().toLowerCase(java.util.Locale.ROOT);
+        return switch (normalized) {
+            case "translated", "original" -> normalized;
+            default -> "bilingual";
+        };
+    }
+
+    private static boolean isChineseTarget(String targetLanguage) {
         return "zh-TW".equals(targetLanguage) || "zh-CN".equals(targetLanguage);
     }
 
-    private String convertForTarget(String text) {
+    private static String convertForTarget(String text, String targetLanguage) {
         if ("zh-TW".equals(targetLanguage)) return Trans.s2t(false, text);
         if ("zh-CN".equals(targetLanguage)) return Trans.t2s(false, text);
         return text;

@@ -11,7 +11,7 @@
         android:layout_width="match_parent"
         android:gravity="center_vertical"
         app:buttonGravity="center_vertical"
-        app:title="@string/translation_service"
+        app:title="@string/local_speech_title"
         app:titleTextAppearance="@style/ToolbarTextAppearance" />
 
     <FrameLayout
@@ -19,14 +19,5 @@
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1" />
-
-    <com.google.android.material.button.MaterialButton
-        android:id="@+id/localTranslationTargetLanguage"
-        style="@style/PlaybackDialogTab"
-        android:layout_width="wrap_content"
-        android:layout_height="wrap_content"
-        android:layout_marginStart="@dimen/playback_dialog_inset"
-        android:layout_marginEnd="@dimen/playback_dialog_inset"
-        android:layout_marginBottom="@dimen/playback_dialog_spacing" />
 
 </androidx.appcompat.widget.LinearLayoutCompat>

@@ -62,4 +62,41 @@
 
     <string name="translation_local_speech_disabled">本地语音翻译目前关闭；开启后直接识别语音翻译，不需要字幕。</string>
 
+    <string name="local_speech_title">即时语音字幕与翻译</string>
+    <string name="local_speech_description">在本机识别播放中的音频，实时显示字幕，并可翻译成所选语言。修改后点「保存并应用」才生效。</string>
+    <string name="local_speech_enable">启用播放音频识别</string>
+    <string name="local_speech_choose_source">选择识别语种</string>
+    <string name="local_speech_source_language">识别语种 · %1$s</string>
+    <string name="local_speech_source_zh_en">中英双语</string>
+    <string name="local_speech_source_zh">中文</string>
+    <string name="local_speech_source_en">英语</string>
+    <string name="local_speech_source_fr">法语</string>
+    <string name="local_speech_source_es">西班牙语</string>
+    <string name="local_speech_source_ja">日语</string>
+    <string name="local_speech_source_de">德语</string>
+    <string name="local_speech_source_ko">韩语</string>
+    <string name="local_speech_pack_installed">%1$s语言包：已安装（%2$s）</string>
+    <string name="local_speech_pack_not_installed">%1$s语言包：未下载（下载约 %2$s）</string>
+    <string name="local_speech_pack_not_installed_no_size">%1$s语言包：未下载</string>
+    <string name="local_speech_pack_downloading">正在下载%1$s语言包… %2$d%%</string>
+    <string name="local_speech_pack_download">下载语言包</string>
+    <string name="local_speech_pack_delete">删除语言包</string>
+    <string name="local_speech_pack_download_failed">语言包下载失败，请检查连接后重试。</string>
+    <string name="local_speech_pack_delete_failed">删除语言包失败，请重试。</string>
+    <string name="local_speech_choose_target">选择字幕翻译语言</string>
+    <string name="local_speech_target_language">字幕翻译语言 · %1$s</string>
+    <string name="local_speech_choose_backend">选择翻译后端</string>
+    <string name="local_speech_backend">翻译后端 · %1$s</string>
+    <string name="local_speech_backend_free">免费后端</string>
+    <string name="local_speech_backend_off">关闭（仅显示识别原文）</string>
+    <string name="local_speech_backend_description">免费后端使用免费在线服务翻译识别出的文字，无需 API 密钥；关闭后仅显示识别原文。</string>
+    <string name="local_speech_choose_display">选择字幕显示</string>
+    <string name="local_speech_display_mode">字幕显示 · %1$s</string>
+    <string name="local_speech_display_bilingual">双语</string>
+    <string name="local_speech_display_translated">仅译文</string>
+    <string name="local_speech_display_original">仅原文</string>
+    <string name="local_speech_save_apply">保存并应用</string>
+    <string name="local_speech_saved">已保存并应用。</string>
+    <string name="local_speech_saved_pack_missing">已保存；下载所选语言包后识别才能开始。</string>
+
 </resources>

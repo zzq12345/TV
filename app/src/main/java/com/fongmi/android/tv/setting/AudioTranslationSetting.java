@@ -26,6 +26,51 @@ public final class AudioTranslationSetting {
 
     private static final String PRIORITY = "priority";
     private static final String TARGET_LANGUAGE = "target_language";
+    private static final String SOURCE_LANGUAGE_PACK = "source_language_pack";
+    private static final String TRANSLATION_BACKEND = "translation_backend";
+    private static final String SUBTITLE_DISPLAY_MODE = "subtitle_display_mode";
+
+    /** Recognition language packs offered by the local speech settings. */
+    public static final List<String> SOURCE_LANGUAGE_PACKS = List.of("zh-en", "zh", "en", "fr", "es", "ja", "de", "ko");
+    public static final String DEFAULT_SOURCE_LANGUAGE_PACK = "zh-en";
+    public static final String BACKEND_OFF = "off";
+    public static final String BACKEND_FREE = "free";
+    public static final String DISPLAY_BILINGUAL = "bilingual";
+    public static final String DISPLAY_TRANSLATED = "translated";
+    public static final String DISPLAY_ORIGINAL = "original";
+
+    /** Selected recognition language pack code; defaults to bilingual zh/en. */
+    public static String getSourceLanguagePack() {
+        String pack = preferences().getString(SOURCE_LANGUAGE_PACK, DEFAULT_SOURCE_LANGUAGE_PACK);
+        return pack != null && SOURCE_LANGUAGE_PACKS.contains(pack) ? pack : DEFAULT_SOURCE_LANGUAGE_PACK;
+    }
+
+    public static void putSourceLanguagePack(String pack) {
+        if (pack == null || !SOURCE_LANGUAGE_PACKS.contains(pack)) return;
+        preferences().edit().putString(SOURCE_LANGUAGE_PACK, pack).apply();
+    }
+
+    /** Translation backend: {@link #BACKEND_OFF} (original text only) or {@link #BACKEND_FREE}. */
+    public static String getTranslationBackend() {
+        String backend = preferences().getString(TRANSLATION_BACKEND, BACKEND_FREE);
+        return BACKEND_OFF.equals(backend) ? BACKEND_OFF : BACKEND_FREE;
+    }
+
+    public static void putTranslationBackend(String backend) {
+        if (!BACKEND_OFF.equals(backend) && !BACKEND_FREE.equals(backend)) return;
+        preferences().edit().putString(TRANSLATION_BACKEND, backend).apply();
+    }
+
+    /** Subtitle display: {@link #DISPLAY_BILINGUAL}, {@link #DISPLAY_TRANSLATED} or {@link #DISPLAY_ORIGINAL}. */
+    public static String getSubtitleDisplayMode() {
+        String mode = preferences().getString(SUBTITLE_DISPLAY_MODE, DISPLAY_BILINGUAL);
+        return DISPLAY_TRANSLATED.equals(mode) || DISPLAY_ORIGINAL.equals(mode) ? mode : DISPLAY_BILINGUAL;
+    }
+
+    public static void putSubtitleDisplayMode(String mode) {
+        if (!DISPLAY_BILINGUAL.equals(mode) && !DISPLAY_TRANSLATED.equals(mode) && !DISPLAY_ORIGINAL.equals(mode)) return;
+        preferences().edit().putString(SUBTITLE_DISPLAY_MODE, mode).apply();
+    }
 
     public static String getTargetLanguage() {
         String language = preferences().getString(TARGET_LANGUAGE, "");
@@ -49,9 +94,9 @@ public final class AudioTranslationSetting {
     public record ServiceOption(AudioTranslationService service, Credentials credentials, boolean enabled, String model) {
 
         public boolean isReady() {
-            // LOCAL needs no credentials, but the on-device model must
-            // be downloaded before it can recognize anything.
-            if (service.isLocal()) return enabled && SherpaModelManager.isInstalled();
+            // LOCAL needs no credentials, but the selected recognition
+            // language pack must be downloaded before it can recognize.
+            if (service.isLocal()) return enabled && SherpaModelManager.isInstalled(getSourceLanguagePack());
             return enabled && validate() == null;
         }
 
