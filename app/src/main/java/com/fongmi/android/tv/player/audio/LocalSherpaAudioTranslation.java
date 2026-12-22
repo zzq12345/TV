@@ -31,9 +31,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 /**
  * Local realtime speech translation: on-device sherpa-onnx streaming
  * ASR (the selected {@link LanguagePack}) for recognition, then
- * {@link FreeTextTranslation} for the final segment text. No API key
- * and no audio leaves the device; only final segment text is sent to
- * the free translation endpoint, and mostly-Chinese segments skip
+ * {@link FreeTextTranslation} for partial (throttled) and final
+ * segment text. No API key and no audio leaves the device; only
+ * recognized text is sent to the translation endpoint, and
+ * mostly-Chinese segments skip
  * that call entirely (simplified/traditional conversion is local).
  *
  * <p>Settings are read live, not snapshotted at construction: the
@@ -74,7 +75,13 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     /** Chunk start further than this from the previous chunk end is a discontinuity. */
     private static final long CONTINUITY_TOLERANCE_US = 500_000;
     private static final int MAX_SEGMENT_CHARS = 240;
+    /** Continuous speech may never hit an endpoint; force a final segment. */
+    private static final long MAX_SEGMENT_MS = 10_000;
     private static final long TRANSLATE_TIMEOUT_MS = 6_000;
+    /** Partial translation is throttled and single-flight. */
+    private static final long PARTIAL_TRANSLATE_MIN_INTERVAL_MS = 1_000;
+    private static final long PARTIAL_TRANSLATE_TIMEOUT_MS = 3_000;
+    private static final int PARTIAL_TRANSLATE_MIN_CHARS = 6;
     private static final double CJK_SKIP_RATIO = 0.5;
     // Shown as the subtitle while the model loads so the default
     // local path never looks silently dead. Not a string resource:
@@ -94,6 +101,18 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         thread.setDaemon(true);
         return thread;
     });
+    private final ExecutorService translationExecutor = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "Local speech translation");
+        thread.setDaemon(true);
+        return thread;
+    });
+    /** Serializes partial publishes against final/reset invalidation. */
+    private final Object captionPublishLock = new Object();
+    private final AtomicInteger segmentSequence = new AtomicInteger();
+    private final AtomicBoolean partialTranslationInFlight = new AtomicBoolean();
+    private volatile String pendingPartialText;
+    private volatile String lastRequestedPartialText = "";
+    private volatile long lastPartialTranslateAtMs;
     private final AtomicInteger sessionState = new AtomicInteger(ACTIVE);
     private final AtomicInteger generation = new AtomicInteger();
     private final AtomicBoolean pumpRequested = new AtomicBoolean();
@@ -115,6 +134,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     private byte[] pendingPcm = new byte[0];
     private long lastFedEndUs = C.TIME_UNSET;
     private String partialText = "";
+    private long segmentStartedAtMs;
     private boolean overflowLogged;
     private long lastStaleLogAtMs;
 
@@ -375,7 +395,10 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         currentPackCode = selected;
         warnedPackCode = null;
         partialText = "";
-        captions.finishSegment();
+        synchronized (captionPublishLock) {
+            invalidatePartialTranslationsLocked();
+            captions.finishSegment();
+        }
     }
 
     private boolean ensureRecognizer(int gen) {
@@ -433,46 +456,141 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
             while (current.isReady(currentStream)) current.decode(currentStream);
             text = current.getResult(currentStream).getText().strip();
             endpoint = current.isEndpoint(currentStream);
-            if (endpoint || text.length() >= MAX_SEGMENT_CHARS) current.reset(currentStream);
         }
         if (!isActive(gen)) return;
-        if (endpoint || text.length() >= MAX_SEGMENT_CHARS) {
-            if (!endpoint) Log.i(TAG, logPrefix() + " stage=segment_forced length=" + text.length());
+        long nowMs = SystemClock.elapsedRealtime();
+        if (!text.isEmpty() && segmentStartedAtMs == 0) segmentStartedAtMs = nowMs;
+        boolean forcedLength = text.length() >= MAX_SEGMENT_CHARS;
+        // News-style continuous speech can go a long time without a
+        // silence endpoint; without this the segment never finalizes
+        // and (before partial translation) never got translated.
+        boolean forcedAge = segmentStartedAtMs > 0
+                && nowMs - segmentStartedAtMs >= MAX_SEGMENT_MS
+                && text.length() >= 20;
+        if (endpoint || forcedLength || forcedAge) {
+            synchronized (current) {
+                current.reset(currentStream);
+            }
+            if (!endpoint) Log.i(TAG, logPrefix() + " stage=segment_forced length=" + text.length() + " ageMs=" + (segmentStartedAtMs > 0 ? nowMs - segmentStartedAtMs : 0));
             publishFinal(gen, text);
             partialText = "";
-        } else if (!text.isEmpty() && !text.equals(partialText)) {
+        } else if (!text.isEmpty()) {
+            boolean changed = !text.equals(partialText);
             partialText = text;
-            captions.update(text, lastFedEndUs, SystemClock.elapsedRealtime(), AudioTranslationProtocol.Type.UPDATE);
+            TranslationConfig config = readTranslationConfig();
+            if (AudioTranslationSetting.BACKEND_OFF.equals(config.backend()) || "original".equals(config.mode())) {
+                if (changed) captions.update(text, lastFedEndUs, nowMs, AudioTranslationProtocol.Type.UPDATE);
+            } else {
+                // Translated/bilingual modes must not flash the raw
+                // recognized text while waiting for an endpoint:
+                // translate the partial (throttled, single-flight)
+                // and publish only the translation (plus the
+                // original in bilingual mode).
+                maybeRequestPartialTranslation(gen, text, config, nowMs);
+            }
         }
     }
 
-    private void publishFinal(int gen, String source) {
-        if (source.isBlank()) {
-            captions.finishSegment();
+    private record TranslationConfig(String backend, String mode, String targetLanguage) {
+    }
+
+    private TranslationConfig readTranslationConfig() {
+        String targetLanguage = AudioTranslationSetting.getTargetLanguage();
+        if (targetLanguage == null || targetLanguage.isBlank()) targetLanguage = initialTargetLanguage;
+        return new TranslationConfig(
+                normalizeBackend(AudioTranslationSetting.getTranslationBackend()),
+                normalizeDisplayMode(AudioTranslationSetting.getSubtitleDisplayMode()),
+                targetLanguage);
+    }
+
+    private static String displayText(@Nullable String translated, String source, String mode) {
+        if (translated == null || "original".equals(mode)) return source;
+        if ("translated".equals(mode) || translated.equals(source)) return translated;
+        return translated + "\n" + source;
+    }
+
+    /** Partial drafts show only the tail so a long segment cannot flood the overlay; finals are uncapped. */
+    private static String partialDisplayText(@Nullable String translated, String source, String mode) {
+        if (translated == null || "original".equals(mode) || translated.equals(source)) return tail(source, 120);
+        if ("translated".equals(mode)) return tail(translated, 120);
+        return tail(translated, 90) + "\n" + tail(source, 90);
+    }
+
+    private static String tail(String text, int maxCodePoints) {
+        int length = text.codePointCount(0, text.length());
+        if (length <= maxCodePoints) return text;
+        return text.substring(text.offsetByCodePoints(0, length - maxCodePoints)).strip();
+    }
+
+    /** Worker thread only. Keeps only the latest partial while one is in flight. */
+    private void maybeRequestPartialTranslation(int gen, String text, TranslationConfig config, long nowMs) {
+        if (text.codePointCount(0, text.length()) < PARTIAL_TRANSLATE_MIN_CHARS) return;
+        pendingPartialText = text;
+        if (partialTranslationInFlight.get()) return;
+        if (nowMs - lastPartialTranslateAtMs < PARTIAL_TRANSLATE_MIN_INTERVAL_MS) return;
+        if (text.equals(lastRequestedPartialText)) {
+            pendingPartialText = null;
             return;
         }
+        pendingPartialText = null;
+        lastRequestedPartialText = text;
+        lastPartialTranslateAtMs = nowMs;
+        partialTranslationInFlight.set(true);
+        int sequence = segmentSequence.get();
+        long positionUs = lastFedEndUs;
+        try {
+            translationExecutor.execute(() -> {
+                try {
+                    String translated = translateSegment(config.backend(), text, config.targetLanguage(), PARTIAL_TRANSLATE_TIMEOUT_MS);
+                    synchronized (captionPublishLock) {
+                        if (isActive(gen) && sequence == segmentSequence.get()) {
+                            captions.update(partialDisplayText(translated, text, config.mode()), positionUs,
+                                    SystemClock.elapsedRealtime(), AudioTranslationProtocol.Type.UPDATE);
+                            if (firstTranslationAtNanos == C.TIME_UNSET) firstTranslationAtNanos = System.nanoTime();
+                        }
+                    }
+                } finally {
+                    partialTranslationInFlight.set(false);
+                    String pending = pendingPartialText;
+                    if (pending != null && isActive(gen) && sequence == segmentSequence.get()) {
+                        maybeRequestPartialTranslation(gen, pending, readTranslationConfig(), SystemClock.elapsedRealtime());
+                    }
+                }
+            });
+        } catch (RejectedExecutionException e) {
+            partialTranslationInFlight.set(false);
+        }
+    }
+
+    /** Caller must hold {@link #captionPublishLock}. */
+    private void invalidatePartialTranslationsLocked() {
+        segmentSequence.incrementAndGet();
+        pendingPartialText = null;
+        lastRequestedPartialText = "";
+        segmentStartedAtMs = 0;
+    }
+
+    private void publishFinal(int gen, String source) {
+        // Invalidate any in-flight partial translation first so it
+        // can never overwrite this final segment.
+        synchronized (captionPublishLock) {
+            invalidatePartialTranslationsLocked();
+            if (source.isBlank()) captions.finishSegment();
+        }
+        if (source.isBlank()) return;
         // Backend, display mode and target language are read for
         // every final segment so changes saved during playback
         // (including zh-CN/zh-TW) apply immediately.
-        String backend = normalizeBackend(AudioTranslationSetting.getTranslationBackend());
-        String mode = normalizeDisplayMode(AudioTranslationSetting.getSubtitleDisplayMode());
-        String targetLanguage = AudioTranslationSetting.getTargetLanguage();
-        if (targetLanguage == null || targetLanguage.isBlank()) targetLanguage = initialTargetLanguage;
-        @Nullable String translated = "off".equals(backend) || "original".equals(mode)
+        TranslationConfig config = readTranslationConfig();
+        @Nullable String translated = AudioTranslationSetting.BACKEND_OFF.equals(config.backend()) || "original".equals(config.mode())
                 ? null
-                : translateSegment(backend, source, targetLanguage);
+                : translateSegment(config.backend(), source, config.targetLanguage(), TRANSLATE_TIMEOUT_MS);
         if (!isActive(gen)) return;
-        String display;
-        if (translated == null || "original".equals(mode)) {
-            // Backend off (or original-only): show the recognized text.
-            display = source;
-        } else if ("translated".equals(mode) || translated.equals(source)) {
-            display = translated;
-        } else {
-            display = translated + "\n" + source;
+        String display = displayText(translated, source, config.mode());
+        synchronized (captionPublishLock) {
+            captions.update(display, lastFedEndUs, SystemClock.elapsedRealtime(), AudioTranslationProtocol.Type.FINAL);
+            captions.finishSegment();
         }
-        captions.update(display, lastFedEndUs, SystemClock.elapsedRealtime(), AudioTranslationProtocol.Type.FINAL);
-        captions.finishSegment();
         if (collectTranscript) transcript.add(translated != null ? translated : source);
         if (firstTranslationAtNanos == C.TIME_UNSET) {
             firstTranslationAtNanos = System.nanoTime();
@@ -482,7 +600,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
 
     private final AtomicBoolean backendFailureNotified = new AtomicBoolean();
 
-    private String translateSegment(String backend, String source, String targetLanguage) {
+    private String translateSegment(String backend, String source, String targetLanguage, long timeoutMs) {
         // The local simplified/traditional shortcut must not override
         // an explicitly selected large-model/MTranServer backend:
         // choosing it means every final segment goes to that backend,
@@ -491,9 +609,10 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
                 || AudioTranslationSetting.BACKEND_MTRAN.equals(backend);
         if (!explicitBackend && isChineseTarget(targetLanguage) && cjkRatio(source) >= CJK_SKIP_RATIO) return convertForTarget(source, targetLanguage);
         try {
-            String translated = FreeTextTranslation.translate(backend, source, targetLanguage, TRANSLATE_TIMEOUT_MS);
+            String translated = FreeTextTranslation.translate(backend, source, targetLanguage, timeoutMs);
             if (translated != null && !translated.isBlank()) return convertForTarget(translated.strip(), targetLanguage);
             Log.w(TAG, logPrefix() + " stage=translate_empty");
+            notifyBackendFailure();
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, logPrefix() + " stage=translate_failed backend=" + backend + " failure=" + e.getClass().getSimpleName());
             // Never fail silently back to the original: tell the user
@@ -501,12 +620,16 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
             // large model) is not answering, so they can check its
             // address/key/model instead of seeing untranslated text
             // with no explanation.
-            if (backendFailureNotified.compareAndSet(false, true)) {
-                Notify.show(R.string.local_speech_backend_failed);
-            }
+            notifyBackendFailure();
         }
         // Never lose the segment: show the recognized text as-is.
         return convertForTarget(source, targetLanguage);
+    }
+
+    private void notifyBackendFailure() {
+        if (backendFailureNotified.compareAndSet(false, true)) {
+            Notify.show(R.string.local_speech_backend_failed);
+        }
     }
 
     /** Unknown/legacy values fall back to the Google free backend. */
@@ -584,7 +707,10 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         encoder = new Pcm16MonoConverter(format, SAMPLE_RATE);
         pendingPcm = new byte[0];
         partialText = "";
-        captions.finishSegment();
+        synchronized (captionPublishLock) {
+            invalidatePartialTranslationsLocked();
+            captions.finishSegment();
+        }
     }
 
     private void fail(int resource, String stage) {
@@ -597,6 +723,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
 
     /** Worker thread only, except the post-finish no-op sweep in close(). */
     private void releaseResources() {
+        translationExecutor.shutdown();
         OnlineRecognizer current = recognizer;
         OnlineStream currentStream = stream;
         stream = null;
