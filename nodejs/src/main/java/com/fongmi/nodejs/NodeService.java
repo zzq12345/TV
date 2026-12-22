@@ -7,7 +7,6 @@ import android.os.Process;
 
 import androidx.annotation.Keep;
 
-import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Path;
 import com.github.catvod.utils.RuntimeModule;
 
@@ -37,7 +36,7 @@ public class NodeService extends ContextWrapper {
     public static final String EXTRA_TOKEN = "token";
     private static final String HEADER_TOKEN = "X-CatVod-Token";
     private static final MediaType JSON = MediaType.parse("application/json; charset=utf-8");
-    private static final OkHttpClient CLIENT = OkHttp.loopbackBuilder().connectTimeout(2, TimeUnit.SECONDS).readTimeout(2, TimeUnit.SECONDS).writeTimeout(2, TimeUnit.SECONDS).build();
+    private static final OkHttpClient CLIENT = NodeHttp.loopbackBuilder().connectTimeout(2, TimeUnit.SECONDS).readTimeout(2, TimeUnit.SECONDS).writeTimeout(2, TimeUnit.SECONDS).build();
 
     private final AtomicBoolean started = new AtomicBoolean();
 

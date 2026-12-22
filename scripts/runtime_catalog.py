@@ -22,6 +22,7 @@ MODULES = {
     "mpv": ("mpv-jni-ffmpeg-shared-v1", "libplayer.so"),
     "ocr": ("subtitle-ocr-mlkit-v1", "libmlkit_google_ocr_pipeline.so"),
     "silero": ("speech-silero-v1", "libonnxruntime4j_jni.so"),
+    "newpipe": ("youtube-newpipe-v2", None),
 }
 LIBRARIES = {
     "python": ("libcrypto_python.so", "libssl_python.so", "libsqlite3_python.so", "libcrypto_chaquopy.so", "libssl_chaquopy.so", "libsqlite3_chaquopy.so", "libpython3.10.so", "libpython3.so", "libchaquopy_java.so"),
@@ -40,6 +41,7 @@ JAVA_ENTRIES = {
     "thunder": "com.xunlei.downloadlib.RuntimeEntry",
     "ocr": "com.fongmi.ocr.RuntimeEntry",
     "silero": "com.fongmi.silero.RuntimeEntry",
+    "newpipe": "com.fongmi.newpipe.RuntimeEntry",
 }
 OCR_ASSET_PREFIX = "assets/mlkit-google-ocr-models/"
 SILERO_ASSET_PREFIX = "assets/speech/"
@@ -66,7 +68,7 @@ def read_version(file, metadata):
     return code, name
 
 
-def read_catalog(file, allow_missing=()):
+def read_catalog(file, allow_missing=(), replacing_newpipe=False):
     catalog = json.loads(file.read_text(encoding="utf-8"))
     if not isinstance(catalog, dict) or type(catalog.get("schema")) is not int or catalog["schema"] != 1:
         raise ValueError(f"{file.name}: invalid catalog schema")
@@ -75,20 +77,22 @@ def read_catalog(file, allow_missing=()):
         raise ValueError(f"{file.name}: incomplete runtime catalog")
     ids = set()
     for module in modules:
-        verify_catalog_module(file, module, ids)
+        verify_catalog_module(file, module, ids, replacing_newpipe)
     if MODULES.keys() - ids - set(allow_missing):
         raise ValueError(f"{file.name}: incomplete runtime catalog")
     return catalog
 
 
-def verify_catalog_module(file, module, ids):
+def verify_catalog_module(file, module, ids, replacing_newpipe):
     if not isinstance(module, dict):
         raise ValueError(f"{file.name}: invalid catalog module")
     identity = module.get("id")
     if not isinstance(identity, str) or identity not in MODULES or identity in ids:
         raise ValueError(f"{file.name}: unknown or duplicate catalog module")
     ids.add(identity)
-    if module.get("packageName") != "com.fongmi.runtime." + identity or module.get("compatibilityId") != MODULES[identity][0]:
+    profile = module.get("compatibilityId")
+    replacing_previous = replacing_newpipe and identity == "newpipe" and profile == "youtube-newpipe-v1"
+    if module.get("packageName") != "com.fongmi.runtime." + identity or (profile != MODULES[identity][0] and not replacing_previous):
         raise ValueError(f"{file.name}: incompatible catalog module")
     _, name = read_version(file, module)
     artifacts = module.get("artifacts")
@@ -149,6 +153,10 @@ def input_modules(directory):
 
 
 def read_payloads(file, metadata, module, abi):
+    if module == "newpipe":
+        if metadata.get("files") != [] or {"library", "archive", "size", "sha256"} & metadata.keys():
+            raise ValueError(f"{file.name}: invalid NewPipe payload metadata")
+        return []
     path = BDJ_ARCHIVE if module == "bdj" else f"lib/{abi}/{MODULES[module][1]}"
     primary = {"path": path, "size": metadata.get("size"), "sha256": metadata.get("sha256")}
     if metadata.get("archive" if module == "bdj" else "library") != path or module == "bdj" and "library" in metadata:
@@ -331,6 +339,8 @@ def verify_apk_payloads(file, apk, metadata, module, abi):
     if module in JAVA_ENTRIES:
         verify_java_runtime(file, apk, metadata, module)
     payloads = read_payloads(file, metadata, module, abi)
+    if module == "newpipe" and any(name.startswith("lib/") for name in apk.namelist()):
+        raise ValueError(f"{file.name}: unexpected NewPipe native library")
     if asset_prefix := EXACT_ASSET_PREFIXES.get(module):
         verify_packaged_payload_paths(file, apk, payloads, module, asset_prefix)
     for payload in payloads:
@@ -363,7 +373,7 @@ def read_manifest(file, module, abi, code, name, aapt2):
     if match is None or int(match[1]) <= 0:
         raise ValueError(f"{file.name}: invalid manifest minSdk")
     native = next((line for line in lines if line.startswith("native-code:")), "")
-    if re.findall(r"'([^']*)'", native) != ([] if module == "bdj" else [abi]):
+    if re.findall(r"'([^']*)'", native) != ([] if MODULES[module][1] is None else [abi]):
         raise ValueError(f"{file.name}: manifest native ABI mismatch")
     return int(match[1])
 
@@ -418,8 +428,11 @@ def merge_published_module(module, current, old):
         raise ValueError(f"{module}: refusing runtime version downgrade")
     if current["versionCode"] == old["versionCode"]:
         artifacts = {artifact["abi"]: artifact for artifact in old["artifacts"]}
-        keys = ("abi", "minSdk", "size", "sha256")
-        if current["versionName"] != old["versionName"] or any(any(artifact[key] != artifacts[artifact["abi"]][key] for key in keys) for artifact in current["artifacts"]):
+        identity_keys = ("versionName", "compatibilityId")
+        artifact_keys = ("abi", "minSdk", "size", "sha256")
+        if any(current[key] != old[key] for key in identity_keys) or any(
+            any(artifact[key] != artifacts[artifact["abi"]][key] for key in artifact_keys) for artifact in current["artifacts"]
+        ):
             raise ValueError(f"{module}: same runtime version has different metadata or APK bytes")
         current = old
     elif current["versionName"] == old["versionName"]:
@@ -446,8 +459,8 @@ def publish(directory, output, aapt2="aapt2", url_base=DEFAULT_URL, base_catalog
     if url.scheme not in ("https", "http") or not url.netloc or url.query or url.fragment:
         raise ValueError("URL base must be an HTTP(S) directory without query or fragment")
     selected = input_modules(directory) if base_catalog is not None else MODULES
-    allow_missing = {"silero"} | ({"ocr"} if "ocr" in selected else set())
-    catalog = read_catalog(base_catalog, allow_missing) if base_catalog is not None else {"schema": 1, "modules": []}
+    allow_missing = {"silero", "newpipe"} | ({"ocr"} if "ocr" in selected else set())
+    catalog = read_catalog(base_catalog, allow_missing, replacing_newpipe="newpipe" in selected) if base_catalog is not None else {"schema": 1, "modules": []}
     modules = {module["id"]: module for module in catalog["modules"]}
     copies = []
     for module in selected:

@@ -27,6 +27,10 @@ import java.util.Locale;
 public record DLNACast(CastVideo video, Callback callback) {
 
     public void cast(Device item) {
+        if (!video.supportsDlna()) {
+            App.post(() -> callback.error(ResUtil.getString(R.string.device_dlna_url_unsupported)));
+            return;
+        }
         DLNACastManager mgr = DLNACastManager.get();
         ControlPoint control = mgr.getControlPoint();
         RemoteService service = mgr.findAVTransport(item);
@@ -84,13 +88,12 @@ public record DLNACast(CastVideo video, Callback callback) {
 
             @Override
             public void failure(ActionInvocation i, UpnpResponse r, String m) {
-                App.post(() -> callback.error(m));
+                App.post(() -> callback.success(m));
             }
         };
     }
 
     private String formatMs(long ms) {
-        if (ms <= 0) return "00:00:00";
         long s = ms / 1000;
         return String.format(Locale.US, "%02d:%02d:%02d", s / 3600, (s % 3600) / 60, s % 60);
     }

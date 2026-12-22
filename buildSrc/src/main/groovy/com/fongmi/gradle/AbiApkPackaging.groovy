@@ -19,11 +19,12 @@ class AbiApkPackaging {
         bdj: [packageName: 'com.fongmi.runtime.bdj', compatibilityId: 'libbluray-1.4.1-openjdk8-zero-v1', archive: 'assets/bdj/runtime.zip', label: 'BD-J', property: 'tvBdj'],
         mpv: [packageName: 'com.fongmi.runtime.mpv', compatibilityId: 'mpv-jni-ffmpeg-shared-v1', library: 'libplayer.so', label: 'mpv', property: 'tvMpv'],
         ocr: [packageName: 'com.fongmi.runtime.ocr', compatibilityId: 'subtitle-ocr-mlkit-v1', entryClass: 'com.fongmi.ocr.RuntimeEntry', library: 'libmlkit_google_ocr_pipeline.so', label: 'OCR', property: 'tvOcr'],
-        silero: [packageName: 'com.fongmi.runtime.silero', compatibilityId: 'speech-silero-v1', entryClass: 'com.fongmi.silero.RuntimeEntry', library: 'libonnxruntime4j_jni.so', label: 'Silero', property: 'tvSilero']
+        silero: [packageName: 'com.fongmi.runtime.silero', compatibilityId: 'speech-silero-v1', entryClass: 'com.fongmi.silero.RuntimeEntry', library: 'libonnxruntime4j_jni.so', label: 'Silero', property: 'tvSilero'],
+        newpipe: [packageName: 'com.fongmi.runtime.newpipe', compatibilityId: 'youtube-newpipe-v2', entryClass: 'com.fongmi.newpipe.RuntimeEntry', label: 'NewPipe', property: 'tvNewPipe']
     ].asImmutable()
 
     static boolean stagesRuntimeJni(String module) {
-        return !(module in ['python', 'nodejs', 'thunder', 'ocr', 'silero'])
+        return !(module in ['python', 'nodejs', 'thunder', 'ocr', 'silero', 'newpipe'])
     }
 
     static void configure(Project project, Object apkArtifact) {
@@ -33,14 +34,10 @@ class AbiApkPackaging {
         components.onVariants(components.selector().all()) { variant ->
             def device = variant.productFlavors.find { it.first == 'device' }?.second
             if (!device) throw new GradleException("Missing device flavor for ${variant.name}")
-            def abis = configureOutputs(variant, device)
+            def abis = variant.outputs.collect { output -> configureOutput(variant, device, output) }
             configureNativeLibraries(project, variant, abis)
             if (variant.buildType == 'release') configureReleaseExport(project, variant, device, apkArtifact)
         }
-    }
-
-    private static List<String> configureOutputs(def variant, String device) {
-        return variant.outputs.collect { output -> configureOutput(variant, device, output) }
     }
 
     private static String configureOutput(def variant, String device, def output) {

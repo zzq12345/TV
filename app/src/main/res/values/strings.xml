@@ -4,6 +4,10 @@
     <string name="app_name">TV</string>
 
     <!-- Live -->
+    <string name="epg_today">Today</string>
+    <string name="epg_tomorrow">Tomorrow</string>
+    <string name="epg_yesterday">Yesterday</string>
+    <string name="epg_day_before_yesterday">Day before yesterday</string>
     <string name="live_pass">Pass</string>
     <string name="live_refresh">Refresh</string>
     <string name="live_line">Line <xliff:g name="name">%s</xliff:g></string>
@@ -56,6 +60,9 @@
     <string name="play_reverse">Reverse</string>
     <string name="play_track_text">Text</string>
     <string name="play_track_audio">Audio</string>
+    <string name="play_audio_role_original">Original</string>
+    <string name="play_audio_role_dub">Dubbed</string>
+    <string name="play_audio_role_description">Audio description</string>
     <string name="play_track_video">Video</string>
     <string name="play_forward_hint">Normal play switched</string>
     <string name="play_backward_hint">Reverse play switched</string>
@@ -317,6 +324,7 @@
     <string name="module_description_quickjs">Runs QuickJS-based sources.</string>
     <string name="module_description_thunder">Plays videos from magnet links, torrent files, and Thunder, ED2K, or FTP links.</string>
     <string name="module_description_silero">Detects speech in audio tracks for translation.</string>
+    <string name="module_description_newpipe">Extracts YouTube videos, playlists and subtitles for native playback.</string>
     <string name="module_status_version" translatable="false">%1$s · %2$s</string>
     <string name="module_installing">Installing…</string>
     <string name="module_cancelling">Cancelling…</string>
@@ -384,6 +392,7 @@
     <string name="player_mpv_conf">mpv.conf</string>
     <string name="player_mpv_gpu_next">gpu-next</string>
     <string name="player_mpv_vulkan">Vulkan</string>
+    <string name="player_mpv_direct_video_output">Direct video output</string>
     <string name="player_motion_restart">Applies the next time you open a video</string>
     <string name="player_motion">Frame interpolation</string>
     <string name="player_motion_fps">%1$d fps</string>
@@ -432,6 +441,9 @@
     <string name="error_episode_missing">Cannot restore the saved episode. Select another episode.</string>
     <string name="error_episode_not_found">Cannot find the requested episode. Select another episode.</string>
     <string name="error_play_flag">No flag data</string>
+    <string name="error_youtube_verification">YouTube requires verification to continue playback</string>
+    <string name="error_youtube_pending">YouTube playback verification is still pending</string>
+    <string name="error_youtube_quality">%1$s. Select %2$s to resume playback.</string>
     <string name="error_play_timeout">Timed out</string><string name="error_audio_effect_unsupported">Audio settings are unavailable for the current playback mode</string>
     <string name="bdj_preparing">Preparing BD-J menu</string>
     <string name="error_bdj_prepare">ISO menu check or BD-J setup failed: %1$s</string>
@@ -441,7 +453,7 @@
     <string name="error_video_effect_unsupported">Video settings are unavailable for the current playback mode</string>
     <string name="error_video_effect_drm">Video settings are unavailable for DRM video</string>
     <string name="error_video_effect_tunnel">Video settings are unavailable in tunnel mode</string>
-    <string name="error_video_effect_dolby_vision_passthrough">Video settings are unavailable for Dolby Vision passthrough</string>
+    <string name="error_video_effect_mpv_direct_output">Video settings are unavailable during direct video output</string>
     <string name="error_play_tvbus">Error code: <xliff:g name="name">%s</xliff:g></string>
     <string name="error_detail">No play data</string>
     <string name="error_empty">Nothing here 👀</string>

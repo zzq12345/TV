@@ -5,6 +5,7 @@ import android.os.Bundle;
 import androidx.annotation.NonNull;
 import androidx.fragment.app.Fragment;
 import androidx.fragment.app.FragmentActivity;
+import androidx.fragment.app.FragmentManager;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 
@@ -22,9 +23,8 @@ import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.service.PlaybackService;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
+import com.fongmi.android.tv.utils.Util;
 import com.github.catvod.net.OkHttp;
-import com.github.catvod.utils.Path;
-import com.github.catvod.utils.Util;
 
 import java.io.IOException;
 
@@ -38,7 +38,6 @@ public class CastDialog extends DeviceDialog {
     private final OkHttpClient client;
 
     private CastVideo video;
-    private boolean fm;
 
     public CastDialog() {
         client = OkHttp.client(Constant.TIMEOUT_SYNC);
@@ -53,49 +52,55 @@ public class CastDialog extends DeviceDialog {
     }
 
     private static CastDialog createInternal(PlayerManager player, boolean app) {
-        CastDialog dialog = new CastDialog();
-        dialog.fm = app;
-        dialog.video = CastVideo.create(player, dialog.fm ? player.getPosition() : C.TIME_UNSET);
+        CastVideo video = CastVideo.create(player, app ? player.getPosition() : C.TIME_UNSET);
         Bundle args = new Bundle();
-        args.putBoolean("app", dialog.fm);
-        args.putString("video", App.gson().toJson(dialog.video));
-        args.putString("config", Config.vod().toString());
+        args.putBoolean("app", app);
+        args.putString("video", App.gson().toJson(video));
+        if (app) args.putString("config", Config.vod().toString());
+        CastDialog dialog = new CastDialog();
         dialog.setArguments(args);
         return dialog;
     }
 
     public CastDialog history(History history) {
         String id = history.getVodId();
-        String fd = history.getVodId();
-        if (fd.startsWith("/")) fd = Server.get().getAddress() + "/file" + fd.replace(Path.rootPath(), "");
-        if (fd.startsWith("file")) fd = Server.get().getAddress() + "/" + fd.replace(Path.rootPath(), "").replace("://", "");
-        if (fd.contains("127.0.0.1")) fd = fd.replace("127.0.0.1", Util.getIp());
-        requireArguments().putString("history", history.toString().replace(id, fd));
+        String url = CastVideo.toRemoteUrl(id.startsWith("/") ? "file://" + id : id);
+        if (!id.equals(url)) {
+            history = history.copy();
+            history.setKey(history.getKey().replace(id, url));
+            if (id.equals(history.getEpisodeUrl())) history.setEpisodeUrl(url);
+        }
+        requireArguments().putString("history", history.toString());
         return this;
     }
 
     public void show(FragmentActivity activity) {
-        for (Fragment f : activity.getSupportFragmentManager().getFragments()) if (f instanceof CastDialog) return;
-        show(activity.getSupportFragmentManager(), null);
+        FragmentManager manager = activity.getSupportFragmentManager();
+        if (manager.isStateSaved()) return;
+        for (Fragment fragment : manager.getFragments()) if (fragment instanceof CastDialog) return;
+        show(manager, null);
+    }
+
+    @Override
+    protected boolean usesSideSheet() {
+        return Util.isFullscreenLand(requireActivity());
     }
 
     @Override
     protected boolean includeAppDevices() {
-        return fm;
-    }
-
-    @Override
-    protected void initView() {
-        Bundle args = requireArguments();
-        fm = args.getBoolean("app");
-        video = App.gson().fromJson(args.getString("video"), CastVideo.class);
-        super.initView();
-        binding.title.setText(R.string.device_cast_title);
+        return requireArguments().getBoolean("app");
     }
 
     @Override
     protected boolean includeDlnaDevices() {
         return true;
+    }
+
+    @Override
+    protected void initView() {
+        video = App.gson().fromJson(requireArguments().getString("video"), CastVideo.class);
+        super.initView();
+        binding.title.setText(R.string.device_cast_title);
     }
 
     @Override
@@ -125,8 +130,14 @@ public class CastDialog extends DeviceDialog {
         return new Callback() {
             @Override
             public void success() {
+                success(null);
+            }
+
+            @Override
+            public void success(String message) {
                 if (!completeOperation(id)) return;
-                if (source != null && !player.isReleased() && source == player.getCurrentMediaItem()) ((CastDialog.Listener) requireActivity()).onCasted();
+                if (source != null && !player.isReleased() && source == player.getCurrentMediaItem()) ((Listener) requireActivity()).onCasted();
+                if (message != null) Notify.show(message);
                 dismiss();
             }
 

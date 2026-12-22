@@ -25,3 +25,5 @@ dependencies {
     compileOnly project(':catvod')
     coreLibraryDesugaring libs.desugar
 }
+
+if (file('test.gradle').isFile()) apply from: 'test.gradle'
