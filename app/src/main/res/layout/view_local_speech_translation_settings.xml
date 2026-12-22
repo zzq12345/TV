@@ -251,6 +251,24 @@
             android:text="@string/local_speech_choose_display" />
 
         <com.google.android.material.button.MaterialButton
+            android:id="@+id/localSpeechTest"
+            style="@style/PlaybackDialogTab"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/playback_dialog_spacing"
+            android:text="@string/local_speech_test" />
+
+        <com.google.android.material.textview.MaterialTextView
+            android:id="@+id/localSpeechTestResult"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="@dimen/playback_dialog_spacing"
+            android:accessibilityLiveRegion="polite"
+            android:textAppearance="?attr/textAppearanceBodyMedium"
+            android:textColor="?attr/colorOnSurfaceVariant"
+            android:visibility="gone" />
+
+        <com.google.android.material.button.MaterialButton
             android:id="@+id/localSpeechSave"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"

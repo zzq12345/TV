@@ -68,7 +68,7 @@
     <string name="local_speech_choose_source">选择识别语种</string>
     <string name="local_speech_source_language">识别语种 · %1$s</string>
     <string name="local_speech_source_zh_en">中英双语</string>
-    <string name="local_speech_source_zh">中文</string>
+    <string name="local_speech_source_zh">普通话</string>
     <string name="local_speech_source_en">英语</string>
     <string name="local_speech_source_fr">法语</string>
     <string name="local_speech_source_es">西班牙语</string>
@@ -89,7 +89,7 @@
     <string name="local_speech_backend">翻译后端 · %1$s</string>
     <string name="local_speech_backend_free">免费后端</string>
     <string name="local_speech_backend_off">关闭（仅显示识别原文）</string>
-    <string name="local_speech_backend_description">Google 与 MyMemory 免费、无需密钥；大模型使用你自己的 OpenAI 兼容 API 地址、密钥与模型；MTranServer 使用你自部署的服务器地址。关闭后仅显示识别原文。</string>
+    <string name="local_speech_backend_description">默认提供几项免费翻译后端（有道、Bing、DeepL、腾讯、Google、MyMemory），为非官方免费接口、无需密钥，可能限流或失效，失效时字幕退回识别原文；MTranServer 与大模型需要自己部署/填 API。关闭后仅显示识别原文。</string>
     <string name="local_speech_choose_display">选择字幕显示</string>
     <string name="local_speech_display_mode">字幕显示 · %1$s</string>
     <string name="local_speech_display_bilingual">双语</string>
@@ -109,4 +109,13 @@
     <string name="local_speech_mtran_url">MTranServer 地址，如 http://192.168.1.100:8989</string>
     <string name="local_speech_mtran_token">Token（可选）</string>
     <string name="local_speech_saved_backend_missing">已保存，但所选后端地址/模型未填写，填写前字幕只显示原文。</string>
+    <string name="local_speech_source_yue">粤语</string>
+    <string name="local_speech_backend_youdao">有道翻译</string>
+    <string name="local_speech_backend_bing">Bing 翻译</string>
+    <string name="local_speech_backend_deepl">DeepL 翻译</string>
+    <string name="local_speech_backend_tencent">腾讯翻译</string>
+    <string name="local_speech_test">一键检测当前翻译配置与延时</string>
+    <string name="local_speech_test_running">检测中…</string>
+    <string name="local_speech_test_ok">%1$s 正常 · %2$d ms · %3$s</string>
+    <string name="local_speech_test_failed">%1$s 失败 · %2$d ms · %3$s</string>
 </resources>

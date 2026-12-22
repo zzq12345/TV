@@ -13,6 +13,7 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.ViewLocalSpeechTranslationSettingsBinding;
 import com.fongmi.android.tv.player.audio.AudioTranslationService;
 import com.fongmi.android.tv.player.audio.SherpaModelManager;
+import com.fongmi.android.tv.player.subtitle.FreeTextTranslation;
 import com.fongmi.android.tv.setting.AudioTranslationSetting;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -85,6 +86,7 @@ public final class LocalSpeechTranslationSettings {
         binding.localSpeechLlmModel.setText(AudioTranslationSetting.getLlmModel());
         binding.localSpeechMtranUrl.setText(AudioTranslationSetting.getMtranUrl());
         binding.localSpeechMtranToken.setText(AudioTranslationSetting.getMtranToken());
+        binding.localSpeechTest.setOnClickListener(view -> testBackend());
         binding.localSpeechSave.setOnClickListener(view -> save());
     }
 
@@ -97,6 +99,36 @@ public final class LocalSpeechTranslationSettings {
         // Do not cancel a running download: it keeps going in the
         // background and the pack is ready next time this page opens.
         closed = true;
+    }
+
+    private boolean testing;
+
+    /** One-tap test of the draft backend config and its latency. */
+    private void testBackend() {
+        if (testing) return;
+        testing = true;
+        binding.localSpeechTest.setEnabled(false);
+        binding.localSpeechTestResult.setVisibility(View.VISIBLE);
+        binding.localSpeechTestResult.setText(R.string.local_speech_test_running);
+        String backend = draftBackend;
+        String target = draftTargetLanguage;
+        String llmUrl = text(binding.localSpeechLlmUrl);
+        String llmKey = text(binding.localSpeechLlmKey);
+        String llmModel = text(binding.localSpeechLlmModel);
+        String mtranUrl = text(binding.localSpeechMtranUrl);
+        String mtranToken = text(binding.localSpeechMtranToken);
+        new Thread(() -> {
+            FreeTextTranslation.ProbeResult result = FreeTextTranslation.probe(backend, target,
+                    llmUrl, llmKey, llmModel, mtranUrl, mtranToken);
+            App.post(() -> {
+                testing = false;
+                if (closed) return;
+                binding.localSpeechTest.setEnabled(true);
+                binding.localSpeechTestResult.setText(result.ok()
+                        ? context.getString(R.string.local_speech_test_ok, backendName(backend), result.elapsedMs(), result.detail())
+                        : context.getString(R.string.local_speech_test_failed, backendName(backend), result.elapsedMs(), result.detail()));
+            });
+        }, "Translation backend test").start();
     }
 
     private void save() {
@@ -266,6 +298,7 @@ public final class LocalSpeechTranslationSettings {
     private String sourcePackName(String pack) {
         int name = switch (pack) {
             case "zh" -> R.string.local_speech_source_zh;
+            case "yue" -> R.string.local_speech_source_yue;
             case "en" -> R.string.local_speech_source_en;
             case "fr" -> R.string.local_speech_source_fr;
             case "es" -> R.string.local_speech_source_es;
@@ -288,6 +321,10 @@ public final class LocalSpeechTranslationSettings {
     private String backendName(String backend) {
         int name = switch (backend) {
             case AudioTranslationSetting.BACKEND_OFF -> R.string.local_speech_backend_off;
+            case AudioTranslationSetting.BACKEND_YOUDAO -> R.string.local_speech_backend_youdao;
+            case AudioTranslationSetting.BACKEND_BING -> R.string.local_speech_backend_bing;
+            case AudioTranslationSetting.BACKEND_DEEPL -> R.string.local_speech_backend_deepl;
+            case AudioTranslationSetting.BACKEND_TENCENT -> R.string.local_speech_backend_tencent;
             case AudioTranslationSetting.BACKEND_MYMEMORY -> R.string.local_speech_backend_mymemory;
             case AudioTranslationSetting.BACKEND_LLM -> R.string.local_speech_backend_llm;
             case AudioTranslationSetting.BACKEND_MTRAN -> R.string.local_speech_backend_mtran;

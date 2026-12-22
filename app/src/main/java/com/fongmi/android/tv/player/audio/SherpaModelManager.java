@@ -80,7 +80,14 @@ public final class SherpaModelManager {
     public enum LanguagePack {
 
         ZH_EN("zh-en", "sherpa-onnx-streaming-zipformer-small-bilingual-zh-en-2023-02-16", 458_187_351L),
-        ZH("zh", "sherpa-onnx-streaming-zipformer-zh-14M-2023-02-23", 74_000_000L),
+        // Mandarin streaming zipformer (int8); archive is ~133 MB.
+        ZH("zh", "sherpa-onnx-streaming-zipformer-zh-int8-2025-06-30", 133_000_000L),
+        // Cantonese has no streaming transducer model upstream; the
+        // official streaming option is this trilingual Paraformer
+        // (Mandarin + Cantonese + English). It is large (~1 GB
+        // download) and heavy for TV boxes, but it is a real
+        // streaming Cantonese model, not a placeholder.
+        YUE("yue", "sherpa-onnx-streaming-paraformer-trilingual-zh-cantonese-en", 1_048_000_000L, true),
         EN("en", "sherpa-onnx-streaming-zipformer-en-kroko-2025-08-06", 57_300_000L),
         FR("fr", "sherpa-onnx-streaming-zipformer-fr-kroko-2025-08-06", 57_200_000L),
         ES("es", "sherpa-onnx-streaming-zipformer-es-kroko-2025-08-06", 124_000_000L),
@@ -93,11 +100,22 @@ public final class SherpaModelManager {
         public final String code;
         public final String modelId;
         public final long downloadBytes;
+        /** Paraformer packs have encoder/decoder/tokens, no joiner. */
+        public final boolean paraformer;
 
         LanguagePack(String code, String modelId, long downloadBytes) {
+            this(code, modelId, downloadBytes, false);
+        }
+
+        LanguagePack(String code, String modelId, long downloadBytes, boolean paraformer) {
             this.code = code;
             this.modelId = modelId;
             this.downloadBytes = downloadBytes;
+            this.paraformer = paraformer;
+        }
+
+        boolean requires(Slot slot) {
+            return slot != Slot.JOINER || !paraformer;
         }
 
         public String downloadUrl() {
@@ -203,7 +221,8 @@ public final class SherpaModelManager {
     /** Cheap check: completion marker plus every model file present and non-empty. */
     public static boolean isInstalled(LanguagePack pack) {
         if (!new File(modelDir(pack), MARKER_FILE).isFile()) return false;
-        for (File file : modelFiles(pack)) if (!isUsable(file)) return false;
+        File[] files = modelFiles(pack);
+        for (Slot slot : Slot.values()) if (pack.requires(slot) && !isUsable(files[slot.ordinal()])) return false;
         return true;
     }
 
@@ -337,7 +356,7 @@ public final class SherpaModelManager {
             deleteParts(dir);
             throw call.isCanceled() ? new IOException("Model download cancelled", e) : e;
         }
-        if (!hasAllModelFiles(dir)) {
+        if (!hasAllModelFiles(pack, dir)) {
             deleteParts(dir);
             throw new IOException("Model archive is missing required files");
         }
@@ -413,7 +432,7 @@ public final class SherpaModelManager {
         boolean int8 = lower.contains("int8");
         int rank = 0;
         if (slot == Slot.ENCODER || slot == Slot.JOINER) rank += int8 ? 1_000_000 : 0;
-        if (slot == Slot.DECODER) rank += int8 ? 0 : 1_000_000;
+        if (slot == Slot.DECODER) rank += int8 ? 500_000 : 0;
         Matcher epoch = EPOCH.matcher(lower);
         if (epoch.find()) rank += Integer.parseInt(epoch.group(1)) * 1_000;
         if (lower.contains("chunk")) rank -= 100;
@@ -440,8 +459,9 @@ public final class SherpaModelManager {
         return best;
     }
 
-    private static boolean hasAllModelFiles(File dir) {
+    private static boolean hasAllModelFiles(LanguagePack pack, File dir) {
         for (Slot slot : Slot.values()) {
+            if (!pack.requires(slot)) continue;
             File unified = new File(dir, slot.fileName);
             if (!isUsable(unified) && bestInDirectory(dir, slot) == null) return false;
         }

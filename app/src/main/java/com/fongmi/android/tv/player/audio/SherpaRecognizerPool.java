@@ -9,6 +9,7 @@ import com.k2fsa.sherpa.onnx.EndpointConfig;
 import com.k2fsa.sherpa.onnx.EndpointRule;
 import com.k2fsa.sherpa.onnx.FeatureConfig;
 import com.k2fsa.sherpa.onnx.OnlineModelConfig;
+import com.k2fsa.sherpa.onnx.OnlineParaformerModelConfig;
 import com.k2fsa.sherpa.onnx.OnlineRecognizer;
 import com.k2fsa.sherpa.onnx.OnlineRecognizerConfig;
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig;
@@ -148,16 +149,23 @@ final class SherpaRecognizerPool {
         File[] files = SherpaModelManager.modelFiles(pack);
         File encoder = requireFile(files[0]);
         File decoder = requireFile(files[1]);
-        File joiner = requireFile(files[2]);
         File tokens = requireFile(files[3]);
         long startedAtMs = System.currentTimeMillis();
-        OnlineTransducerModelConfig transducer = OnlineTransducerModelConfig.builder()
-                .setEncoder(encoder.getAbsolutePath())
-                .setDecoder(decoder.getAbsolutePath())
-                .setJoiner(joiner.getAbsolutePath())
-                .build();
-        OnlineModelConfig model = OnlineModelConfig.builder()
-                .setTransducer(transducer)
+        OnlineModelConfig.Builder modelBuilder = OnlineModelConfig.builder();
+        if (pack.paraformer) {
+            // Cantonese pack: streaming Paraformer, no joiner file.
+            modelBuilder.setParaformer(OnlineParaformerModelConfig.builder()
+                    .setEncoder(encoder.getAbsolutePath())
+                    .setDecoder(decoder.getAbsolutePath())
+                    .build());
+        } else {
+            modelBuilder.setTransducer(OnlineTransducerModelConfig.builder()
+                    .setEncoder(encoder.getAbsolutePath())
+                    .setDecoder(decoder.getAbsolutePath())
+                    .setJoiner(requireFile(files[2]).getAbsolutePath())
+                    .build());
+        }
+        OnlineModelConfig model = modelBuilder
                 .setTokens(tokens.getAbsolutePath())
                 .setNumThreads(NUM_THREADS)
                 .setDebug(false)
