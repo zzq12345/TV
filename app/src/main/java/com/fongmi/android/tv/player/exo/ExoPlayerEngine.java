@@ -13,6 +13,7 @@ import androidx.media3.common.DiscMenuController;
 import androidx.media3.common.DolbyVisionOutputPolicy;
 import androidx.media3.common.Format;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.common.PriorityTaskManager;
@@ -279,6 +280,8 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
     @Override
     public boolean setMediaItem(PlaySpec spec, long startPositionMs) {
         runtimeCheckRetries = 0;
+        lastSpec = spec;
+        containerRetries = 0;
         cancelPendingSubtitleSelection();
         clearPreloadQueue();
         MediaItem item = MediaItemFactory.from(spec);
@@ -592,6 +595,8 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
             case PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> seekToDefaultPosition();
             case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> ErrorAction.REFRESH;
             case PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK -> retryRuntimeCheck();
+            case PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> retryContainer(e);
             default -> ErrorAction.FATAL;
         };
     }
@@ -608,6 +613,49 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
     private ErrorAction retryRuntimeCheck() {
         if (runtimeCheckRetries >= 2) return ErrorAction.FATAL;
         runtimeCheckRetries++;
+        player.prepare();
+        return ErrorAction.RECOVERED;
+    }
+
+    // Container Unsupported on a live/VOD URL whose type could not
+    // be identified (extension-less gateway, probe blocked/timed
+    // out, redirect to a playlist) means the progressive extractor
+    // sniffed playlist text. Retry once explicitly as HLS -- the
+    // overwhelmingly common case for such URLs. Conversely, if an
+    // item labelled HLS (e.g. loopback proxy default) turns out to
+    // be a progressive file, Container Malformed retries once with
+    // no mime label. Bounded to two retries per item, and only on
+    // container errors, so correctly-typed mp4/mpd playback and
+    // genuine failures are unaffected beyond one extra attempt.
+    private PlaySpec lastSpec;
+    private int containerRetries;
+
+    private ErrorAction retryContainer(PlaybackException e) {
+        if (lastSpec == null || containerRetries >= 2) return ErrorAction.FATAL;
+        MediaItem current = player.getCurrentMediaItem();
+        String mime = current != null && current.localConfiguration != null
+                ? current.localConfiguration.mimeType : null;
+        boolean labelledHls = MimeTypes.APPLICATION_M3U8.equals(mime);
+        String retryMime;
+        if (e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
+            if (labelledHls) return ErrorAction.FATAL;
+            retryMime = MimeTypes.APPLICATION_M3U8;
+        } else {
+            if (!labelledHls) return ErrorAction.FATAL;
+            retryMime = null;
+        }
+        containerRetries++;
+        long positionMs = Math.max(0, player.getCurrentPosition());
+        MediaItem item = MediaItemFactory.from(lastSpec).buildUpon()
+                .setMimeType(retryMime).build();
+        MediaSource source = navigation.prepareMediaSource(App.get(),
+                session.createMediaSource(item),
+                ExoMediaSourceFactory.createDataSourceFactory(lastSpec.getHeaders(), lastSpec.getAuth()));
+        if (source == null) return ErrorAction.FATAL;
+        endingSource = IsoDiscPreparation.isIso(item) ? null
+                : new EndTrimMediaSource(source, lastSpec.getEnding());
+        if (endingSource != null) source = endingSource;
+        player.setMediaSource(source, positionMs);
         player.prepare();
         return ErrorAction.RECOVERED;
     }

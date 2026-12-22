@@ -151,8 +151,18 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
                 // Never probe loopback: honour an explicit type marker
                 // in the query instead, otherwise leave the item alone.
                 String loopbackMimeType = loopbackMimeType(uri);
-                return loopbackMimeType == null ? mediaItem
-                        : mediaItem.buildUpon().setMimeType(loopbackMimeType).build();
+                // No marker: local proxies overwhelmingly serve HLS
+                // playlists (e.g. /youtube.php?id=... live lists with
+                // no extension and no type parameter). Leaving the
+                // item unlabelled sends the playlist text to the
+                // progressive extractor -> Container Unsupported.
+                // Default to HLS; if the proxy actually serves a
+                // progressive file, the engine retries without the
+                // HLS label on Container Malformed.
+                return mediaItem.buildUpon()
+                        .setMimeType(loopbackMimeType == null
+                                ? MimeTypes.APPLICATION_M3U8 : loopbackMimeType)
+                        .build();
             }
             String cacheKey = uri.toString();
             String resolvedMimeType = RESOLVED_MIME_TYPES.get(cacheKey);
