@@ -173,10 +173,13 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
                 String type = mimeType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
                 switch (type) {
                     case "application/vnd.apple.mpegurl", "application/x-mpegurl",
-                            "audio/mpegurl", "audio/x-mpegurl", "application/mpegurl" -> {
+                            "audio/mpegurl", "audio/x-mpegurl", "application/mpegurl",
+                            // Bare format tokens from live configs that did
+                            // not pass through LiveParser's conversion.
+                            "hls", "m3u8" -> {
                         return MimeTypes.APPLICATION_M3U8;
                     }
-                    case "application/dash+xml" -> {
+                    case "application/dash+xml", "dash", "mpd" -> {
                         return MimeTypes.APPLICATION_MPD;
                     }
                     case "application/vnd.ms-sstr+xml" -> {
@@ -194,6 +197,45 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
                     return MimeTypes.APPLICATION_M3U8;
                 }
                 if (lowerPath.endsWith(".mpd")) return MimeTypes.APPLICATION_MPD;
+                // Extension buried mid-path, e.g. /live/index.m3u8/token
+                // or a YouTube HLS manifest .../hls_variant/.../index.m3u8
+                // already covered above; DASH manifests commonly look
+                // like /api/manifest/dash/... with no .mpd suffix at all
+                // (YouTube live), and HLS ones like /api/manifest/hls_*.
+                if (lowerPath.contains(".m3u8/") || lowerPath.contains("/hls_variant/")
+                        || lowerPath.contains("/hls_playlist/")) {
+                    return MimeTypes.APPLICATION_M3U8;
+                }
+                if (lowerPath.contains(".mpd/") || lowerPath.contains("/manifest/dash/")
+                        || lowerPath.endsWith("/manifest/dash")) {
+                    return MimeTypes.APPLICATION_MPD;
+                }
+            }
+            // Explicit format markers in the query, any host: live
+            // gateways often expose extension-less URLs like
+            // /live?id=..&format=hls or ?manifest_type=dash.
+            for (String parameter : new String[]{"manifest_type", "format", "type"}) {
+                String marker = uri.getQueryParameter(parameter);
+                if (marker == null) continue;
+                switch (marker.trim().toLowerCase(Locale.ROOT)) {
+                    case "hls", "m3u8" -> {
+                        return MimeTypes.APPLICATION_M3U8;
+                    }
+                    case "dash", "mpd" -> {
+                        return MimeTypes.APPLICATION_MPD;
+                    }
+                    default -> {
+                        // not a format marker; keep looking
+                    }
+                }
+            }
+            // Extension only present in the query (signed/tokenised
+            // live URLs such as /play?url=..index.m3u8&token=..).
+            String query = uri.getEncodedQuery();
+            if (query != null) {
+                String lowerQuery = query.toLowerCase(Locale.ROOT);
+                if (lowerQuery.contains(".m3u8")) return MimeTypes.APPLICATION_M3U8;
+                if (lowerQuery.contains(".mpd")) return MimeTypes.APPLICATION_MPD;
             }
             // ?type=m3u8 is the local spider-proxy convention; only
             // honour it for loopback/proxy URLs so an unrelated site's
@@ -276,12 +318,25 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
 
         @Nullable
         private String probe(MediaItem mediaItem, Uri uri) {
+            String result = probe(mediaItem, uri, PROBE_BYTES);
+            if (result != null) return result;
+            // Many live gateways reject ranged requests (403/416) or
+            // answer them with an error page, while a plain GET returns
+            // the playlist. Retry unbounded and read only the head;
+            // without this the item falls through to the progressive
+            // extractor and dies with Container Unsupported even
+            // though the same URL plays as HLS/DASH.
+            return probe(mediaItem, uri, C.LENGTH_UNSET);
+        }
+
+        @Nullable
+        private String probe(MediaItem mediaItem, Uri uri, long length) {
             DataSource dataSource = dataSourceFactory.createDataSource();
             try {
                 DataSpec dataSpec = new DataSpec.Builder()
                         .setUri(uri)
                         .setPosition(0)
-                        .setLength(PROBE_BYTES)
+                        .setLength(length)
                         .setHttpRequestHeaders(extractHeaders(mediaItem))
                         .build();
                 dataSource.open(dataSpec);
@@ -339,8 +394,9 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             String type = contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
             return switch (type) {
                 case "application/vnd.apple.mpegurl", "application/x-mpegurl",
-                        "audio/mpegurl", "audio/x-mpegurl" -> MimeTypes.APPLICATION_M3U8;
-                case "application/dash+xml" -> MimeTypes.APPLICATION_MPD;
+                        "audio/mpegurl", "audio/x-mpegurl",
+                        "application/mpegurl" -> MimeTypes.APPLICATION_M3U8;
+                case "application/dash+xml", "video/vnd.mpeg.dash.mpd" -> MimeTypes.APPLICATION_MPD;
                 case "application/vnd.ms-sstr+xml" -> MimeTypes.APPLICATION_SS;
                 case "application/octet-stream", "binary/octet-stream", "" -> null;
                 // Only known media types may short-circuit the byte
@@ -361,8 +417,10 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             if (length <= 0) return null;
             String head = new String(buffer, 0, Math.min(length, 512),
                     java.nio.charset.StandardCharsets.UTF_8);
-            String trimmed = head.stripLeading();
-            if (trimmed.startsWith("#EXTM3U")) return MimeTypes.APPLICATION_M3U8;
+            String trimmed = head.stripLeading().replaceFirst("^\\uFEFF", "").stripLeading();
+            if (trimmed.startsWith("#EXTM3U") || trimmed.startsWith("#EXT-X-")) {
+                return MimeTypes.APPLICATION_M3U8;
+            }
             if (trimmed.contains("<MPD")) return MimeTypes.APPLICATION_MPD;
             if (length >= 8 && buffer[4] == 'f' && buffer[5] == 't'
                     && buffer[6] == 'y' && buffer[7] == 'p') {

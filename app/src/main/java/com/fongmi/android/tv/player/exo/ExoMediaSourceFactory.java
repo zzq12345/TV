@@ -3,6 +3,7 @@ package com.fongmi.android.tv.player.exo;
 import androidx.annotation.NonNull;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.util.LocalClearKeyLicense;
 import androidx.media3.database.StandaloneDatabaseProvider;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DefaultDataSource;
@@ -13,7 +14,12 @@ import androidx.media3.datasource.cache.CacheDataSource;
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor;
 import androidx.media3.datasource.cache.SimpleCache;
 import androidx.media3.datasource.okhttp.OkHttpDataSource;
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManager;
+import androidx.media3.exoplayer.drm.DefaultDrmSessionManagerProvider;
+import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider;
+import androidx.media3.exoplayer.drm.FrameworkMediaDrm;
+import androidx.media3.exoplayer.drm.LocalMediaDrmCallback;
 import androidx.media3.exoplayer.libass.LibassPlaybackSession;
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource2;
 import androidx.media3.exoplayer.source.ContentTypeResolvingMediaSource;
@@ -58,7 +64,8 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
     private ExoMediaSourceFactory(LibassPlaybackSession libassPlaybackSession, SubtitleTranscriptSession subtitleTranscriptSession) {
         this.libassPlaybackSession = libassPlaybackSession;
         this.subtitleTranscriptSession = subtitleTranscriptSession;
-        this.defaultMediaSourceFactory = new DefaultMediaSourceFactory(App.get(), createDefaultExtractorsFactory());
+        this.defaultMediaSourceFactory = new DefaultMediaSourceFactory(App.get(), createDefaultExtractorsFactory())
+                .setDrmSessionManagerProvider(new ClearKeyAwareDrmSessionManagerProvider());
     }
 
     static MediaSourceFactorySupplier supplier(LibassPlaybackSession libassPlaybackSession, SubtitleTranscriptSession subtitleTranscriptSession) {
@@ -202,6 +209,7 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
         // the transcript is created; dynamically added subtitles go
         // through a MediaItem rebuild, which re-registers them).
         MediaSource.Factory factory = new DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+                .setDrmSessionManagerProvider(new ClearKeyAwareDrmSessionManagerProvider())
                 .setSubtitleParserFactory(subtitleParserFactory);
         return new ContentTypeResolvingMediaSource.Factory(factory, dataSourceFactory);
     }
@@ -210,7 +218,8 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
         // Degraded: no shared Matroska cue index (private API absent
         // from public media3); the extractor reads cues itself.
         var extractors = createDefaultExtractorsFactory();
-        return new ContentTypeResolvingMediaSource.Factory(new DefaultMediaSourceFactory(dataSource, extractors), dataSource);
+        return new ContentTypeResolvingMediaSource.Factory(new DefaultMediaSourceFactory(dataSource, extractors)
+                .setDrmSessionManagerProvider(new ClearKeyAwareDrmSessionManagerProvider()), dataSource);
     }
 
     private static DefaultExtractorsFactory createDefaultExtractorsFactory() {
@@ -219,5 +228,40 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
         // FLAG_DEFER_SEEK_FOR_CUES, so HTTP Matroska sources seek for
         // cues eagerly (an extra range request) instead of deferring.
         return new DefaultExtractorsFactory();
+    }
+
+    /**
+     * Live configs (#KODIPROP license_key, spider drm fields) carry
+     * ClearKey material locally: the "license URI" on the MediaItem is
+     * the ClearKey license JSON itself (or hex kid:key pairs), not a
+     * server URL. The default provider would hand it to
+     * HttpMediaDrmCallback, which tries to fetch the JSON as a URL and
+     * fails with ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED
+     * (MalformedURLException: no protocol). Detect local ClearKey
+     * material and answer the key request in-process via
+     * LocalMediaDrmCallback; everything else (Widevine/PlayReady
+     * license URLs) delegates to the default provider unchanged.
+     */
+    private static final class ClearKeyAwareDrmSessionManagerProvider implements DrmSessionManagerProvider {
+
+        private final DefaultDrmSessionManagerProvider delegate = new DefaultDrmSessionManagerProvider();
+
+        @NonNull
+        @Override
+        public DrmSessionManager get(@NonNull MediaItem mediaItem) {
+            MediaItem.DrmConfiguration configuration = mediaItem.localConfiguration == null
+                    ? null : mediaItem.localConfiguration.drmConfiguration;
+            if (configuration != null && configuration.licenseUri != null) {
+                byte[] licenseResponse = LocalClearKeyLicense.toLicenseResponse(
+                        configuration.licenseUri.toString());
+                if (licenseResponse != null) {
+                    return new DefaultDrmSessionManager.Builder()
+                            .setUuidAndExoMediaDrmProvider(C.CLEARKEY_UUID, FrameworkMediaDrm.DEFAULT_PROVIDER)
+                            .setMultiSession(configuration.multiSession)
+                            .build(new LocalMediaDrmCallback(licenseResponse));
+                }
+            }
+            return delegate.get(mediaItem);
+        }
     }
 }
