@@ -181,6 +181,14 @@ public final class AudioSubtitleTranslation implements Player.Listener {
 
     @Override
     public void onPositionDiscontinuity(@NonNull Player.PositionInfo oldPosition, @NonNull Player.PositionInfo newPosition, int reason) {
+        // Local recognition survives seeks and loop replays: the
+        // recognizer soft-resets on the PCM gap internally, so
+        // killing the session here only loses captions (short
+        // looping clips never recovered after the first pass).
+        if (selection != null && selection.service().isLocal()) {
+            lastPositionMs = C.TIME_UNSET;
+            return;
+        }
         if (streams.onPositionDiscontinuity(oldPosition, newPosition, reason)) {
             if (streams.isWaitingForSeek()) stopCapture("discontinuity");
             else resetSession("discontinuity");
@@ -194,7 +202,9 @@ public final class AudioSubtitleTranslation implements Player.Listener {
         // Live period/item transitions (ad insertion, playlist rollover)
         // keep the chosen source language and just reset the session;
         // failing here would kill translation mid-channel.
-        if (requiresSourceLanguage() && !player.isCurrentMediaItemLive() && mediaItem != null && !isSameSource(mediaItem)) failPlayback(R.string.audio_translation_language_missing, "language");
+        if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT && selection != null && selection.service().isLocal()) {
+            // Loop replay of the same item: keep recognizing.
+        } else if (requiresSourceLanguage() && !player.isCurrentMediaItemLive() && mediaItem != null && !isSameSource(mediaItem)) failPlayback(R.string.audio_translation_language_missing, "language");
         else resetSession("media_item");
         lastPositionMs = C.TIME_UNSET;
     }
@@ -273,6 +283,7 @@ public final class AudioSubtitleTranslation implements Player.Listener {
         lastPositionMs = positionMs;
         if (previousMs == C.TIME_UNSET || session == null) return;
         if (Math.abs(positionMs - previousMs) <= 3_000) return;
+        if (selection != null && selection.service().isLocal()) return;
         streams.requireNewStream();
         stopCapture("live_position_jump");
     }

@@ -83,7 +83,10 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     /** Partial translation is throttled and single-flight. */
     private static final long PARTIAL_TRANSLATE_MIN_INTERVAL_MS = 800;
     private static final long PARTIAL_TRANSLATE_TIMEOUT_MS = 3_000;
-    private static final int PARTIAL_TRANSLATE_MIN_CHARS = 4;
+    private static final int PARTIAL_TRANSLATE_MIN_CHARS = 12;
+    /** Endpoint fragments shorter than this are held and merged into the next segment instead of published alone. */
+    private static final int FRAGMENT_MAX_CHARS = 16;
+    private static final long FRAGMENT_HOLD_MS = 3_000;
     private static final double CJK_SKIP_RATIO = 0.5;
     // Shown as the subtitle while the model loads so the default
     // local path never looks silently dead. Not a string resource:
@@ -149,6 +152,8 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     private byte[] pendingPcm = new byte[0];
     private long lastFedEndUs = C.TIME_UNSET;
     private String partialText = "";
+    private String carryText = "";
+    private long carrySinceMs;
     private long segmentStartedAtMs;
     private boolean overflowLogged;
     private long lastStaleLogAtMs;
@@ -450,8 +455,8 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
 
     private void feedChunk(int gen, TimedPcmBuffer.Chunk chunk) {
         if (lastFedEndUs != C.TIME_UNSET && Math.abs(chunk.startUs() - lastFedEndUs) > CONTINUITY_TOLERANCE_US) {
-            Log.i(TAG, logPrefix() + " stage=pcm_discontinuity_reset gapMs=" + (chunk.startUs() - lastFedEndUs) / 1_000L);
-            resetStream();
+            Log.i(TAG, logPrefix() + " stage=pcm_discontinuity_soft_reset gapMs=" + (chunk.startUs() - lastFedEndUs) / 1_000L);
+            resetStream(true);
         }
         lastFedEndUs = chunk.endUs();
         pcmChunksFed++;
@@ -487,6 +492,12 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         if (!isActive(gen)) return;
         long nowMs = SystemClock.elapsedRealtime();
         if (!text.isEmpty()) { lastPartialAtMs = nowMs; if (segmentStartedAtMs == 0) segmentStartedAtMs = nowMs; }
+        if (!carryText.isEmpty() && text.isEmpty() && carrySinceMs > 0 && nowMs - carrySinceMs >= FRAGMENT_HOLD_MS) {
+            String held = carryText;
+            carryText = "";
+            carrySinceMs = 0;
+            publishFinal(gen, held);
+        }
         boolean forcedLength = text.length() >= MAX_SEGMENT_CHARS;
         // News-style continuous speech can go a long time without a
         // silence endpoint; without this the segment never finalizes
@@ -499,9 +510,22 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
                 current.reset(currentStream);
             }
             if (!endpoint) Log.i(TAG, logPrefix() + " stage=segment_forced length=" + text.length() + " ageMs=" + (segmentStartedAtMs > 0 ? nowMs - segmentStartedAtMs : 0));
-            publishFinal(gen, text);
+            String merged = joinSegments(carryText, text);
+            if (endpoint && isFragment(merged)) {
+                // Short endpoint fragments ("copy", "the text") must
+                // not publish alone as nonsense captions; hold and
+                // merge into the next segment, flushing only if no
+                // continuation arrives within the hold window.
+                carryText = merged;
+                if (carrySinceMs == 0) carrySinceMs = nowMs;
+            } else {
+                carryText = "";
+                carrySinceMs = 0;
+                publishFinal(gen, merged);
+            }
             partialText = "";
         } else if (!text.isEmpty()) {
+            text = joinSegments(carryText, text);
             boolean changed = !text.equals(partialText);
             partialText = text;
             TranslationConfig config = readTranslationConfig();
@@ -620,6 +644,18 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         pendingPartialText = null;
         lastRequestedPartialText = "";
         segmentStartedAtMs = 0;
+    }
+
+    private static String joinSegments(String first, String second) {
+        if (first.isEmpty()) return second;
+        if (second.isEmpty()) return first;
+        return first + " " + second;
+    }
+
+    private static boolean isFragment(String text) {
+        String trimmed = text.strip();
+        if (trimmed.length() >= FRAGMENT_MAX_CHARS) return false;
+        return trimmed.split("\\s+").length < 4;
     }
 
     private void publishFinal(int gen, String source) {
@@ -768,7 +804,10 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
                 while (current.isReady(currentStream)) current.decode(currentStream);
                 text = current.getResult(currentStream).getText().strip();
             }
-            if (!text.isBlank()) publishFinal(gen, text, false);
+            String merged = joinSegments(carryText, text);
+            carryText = "";
+            carrySinceMs = 0;
+            if (!merged.isBlank()) publishFinal(gen, merged, false);
             partialText = "";
         }
         if (!sessionState.compareAndSet(ACTIVE, FINISHED)) return;
@@ -778,7 +817,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         worker.shutdown();
     }
 
-    private void resetStream() {
+    private void resetStream(boolean soft) {
         OnlineRecognizer current = recognizer;
         OnlineStream currentStream = stream;
         if (current != null && currentStream != null) {
@@ -789,6 +828,15 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         encoder = new Pcm16MonoConverter(format, SAMPLE_RATE);
         pendingPcm = new byte[0];
         partialText = "";
+        if (soft) {
+            // Seek / loop replay: keep the session, queued finals and
+            // on-screen captions; only the recognizer context resets
+            // so recognition continues seamlessly after the jump.
+            synchronized (captionPublishLock) {
+                invalidatePartialTranslationsLocked();
+            }
+            return;
+        }
         synchronized (captionPublishLock) {
             resetEpoch.incrementAndGet();
             invalidatePartialTranslationsLocked();

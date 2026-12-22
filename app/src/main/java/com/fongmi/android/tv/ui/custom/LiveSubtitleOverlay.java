@@ -84,7 +84,8 @@ public final class LiveSubtitleOverlay {
     // 0.04 base padding SubtitleSetting.applyStyle uses). Positions below
     // the default (negative fraction) or above the top clamp to the edges.
     public static void applyBottomPosition(SubtitleView view, float bottomPosition) {
-        view.setBottomPaddingFraction(Math.max(0.0f, Math.min(1.0f, 0.04f + bottomPosition)));
+        // Minimum 0.12 lifts live captions above news tickers/lower-thirds.
+        view.setBottomPaddingFraction(Math.max(0.12f, Math.min(1.0f, 0.04f + bottomPosition)));
     }
 
     private static SubtitleView createCaptions(PlayerView view) {
