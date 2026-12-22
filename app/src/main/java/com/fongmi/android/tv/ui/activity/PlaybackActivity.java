@@ -1054,6 +1054,15 @@ public abstract class PlaybackActivity extends BaseActivity implements MediaCont
             if (manual != null && manual.getParent() instanceof ViewGroup parent) parent.removeView(manual);
             ownSurface.setVisibility(View.VISIBLE);
             playerView.setPlayer(player);
+            // Hide the shutter here too: PlayerView only hides it on
+            // onRenderedFirstFrame, and if the first frame rendered
+            // before this view was (re)attached (VOD small-window
+            // preview, parse auto-switch) the opaque shutter stays up
+            // over a playing video -- progress/audio run, picture
+            // black. The surface itself is black until the first
+            // frame, so the shutter is redundant.
+            View shutter = playerView.findViewById(androidx.media3.ui.R.id.exo_shutter);
+            if (shutter != null) shutter.setVisibility(View.GONE);
             return;
         }
         // Texture render (or a layout without its own surface):

@@ -278,6 +278,7 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
 
     @Override
     public boolean setMediaItem(PlaySpec spec, long startPositionMs) {
+        runtimeCheckRetries = 0;
         cancelPendingSubtitleSelection();
         clearPreloadQueue();
         MediaItem item = MediaItemFactory.from(spec);
@@ -590,8 +591,25 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
         return switch (e.errorCode) {
             case PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> seekToDefaultPosition();
             case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> ErrorAction.REFRESH;
+            case PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK -> retryRuntimeCheck();
             default -> ErrorAction.FATAL;
         };
+    }
+
+    // ERROR_CODE_FAILED_RUNTIME_CHECK is raised when a renderer fails
+    // media3's internal runtime check during (re)configuration --
+    // seen on live HLS and on the yangshipin loopback proxy stream,
+    // where the picture often keeps playing or a plain re-prepare
+    // succeeds. It is not a source/parse failure, so retry prepare()
+    // twice per media item before surfacing it as fatal; the error
+    // overlay is cleared on STATE_READY if playback recovers.
+    private int runtimeCheckRetries;
+
+    private ErrorAction retryRuntimeCheck() {
+        if (runtimeCheckRetries >= 2) return ErrorAction.FATAL;
+        runtimeCheckRetries++;
+        player.prepare();
+        return ErrorAction.RECOVERED;
     }
 
     private ErrorAction seekToDefaultPosition() {

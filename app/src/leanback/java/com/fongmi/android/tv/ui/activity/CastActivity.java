@@ -403,6 +403,7 @@ public class CastActivity extends PlaybackActivity implements VodInput.Listener 
                 break;
             case Player.STATE_READY:
                 hideProgress();
+                hideError();
                 player().reset();
                 break;
             case Player.STATE_ENDED:

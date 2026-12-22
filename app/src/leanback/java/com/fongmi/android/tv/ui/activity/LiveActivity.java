@@ -546,6 +546,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
                 break;
             case Player.STATE_READY:
                 hideProgress();
+                hideError();
                 player().reset();
                 break;
             case Player.STATE_ENDED:

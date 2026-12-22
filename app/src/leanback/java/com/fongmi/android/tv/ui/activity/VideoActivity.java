@@ -138,6 +138,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     private boolean webFullscreen;
     private boolean externalPlaybackCompleted;
     private TextView mDisplayOverlay;
+    private TextView mDisplayProgressOverlay;
     private Runnable mDisplayRunnable;
     private long mDisplayLastRxBytes;
     private long mDisplayLastRxTime;
@@ -1246,27 +1247,37 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
     // ---- display overlay ("屏顯", CustomSetting display bitmask) ----
 
     private void createDisplayOverlay() {
-        // Programmatic overlay inside the video frame: no layout change,
-        // not focusable/clickable so remote focus is untouched.
-        mDisplayOverlay = new TextView(this);
-        mDisplayOverlay.setTextColor(Color.WHITE);
-        mDisplayOverlay.setShadowLayer(4f, 0f, 2f, Color.BLACK);
-        mDisplayOverlay.setFocusable(false);
-        mDisplayOverlay.setClickable(false);
-        // All five display items live in this single overlay at the
-        // top-end corner; right-align its text so multi-line content
-        // (title row + time/speed/progress row) hugs the corner too.
-        mDisplayOverlay.setGravity(Gravity.END);
-        mDisplayOverlay.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_END);
-        mDisplayOverlay.setVisibility(View.GONE);
+        // Programmatic overlays inside the video frame: no layout
+        // change, not focusable/clickable so remote focus is untouched.
+        // Split placement per user request: clock (time) + speed at
+        // the top-end corner, playback progress (with the title above
+        // it) at the bottom-start corner.
+        mDisplayOverlay = createDisplayTextView(Gravity.END, View.TEXT_ALIGNMENT_VIEW_END);
+        FrameLayout.LayoutParams topParams = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        topParams.gravity = Gravity.TOP | Gravity.END;
+        topParams.setMargins(ResUtil.dp2px(16), ResUtil.dp2px(16), ResUtil.dp2px(16), ResUtil.dp2px(16));
+        mBinding.video.addView(mDisplayOverlay, topParams);
+        mDisplayProgressOverlay = createDisplayTextView(Gravity.START, View.TEXT_ALIGNMENT_VIEW_START);
+        FrameLayout.LayoutParams bottomParams = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        bottomParams.gravity = Gravity.BOTTOM | Gravity.START;
+        bottomParams.setMargins(ResUtil.dp2px(16), ResUtil.dp2px(16), ResUtil.dp2px(16), ResUtil.dp2px(16));
+        mBinding.video.addView(mDisplayProgressOverlay, bottomParams);
+    }
+
+    private TextView createDisplayTextView(int gravity, int alignment) {
+        TextView view = new TextView(this);
+        view.setTextColor(Color.WHITE);
+        view.setShadowLayer(4f, 0f, 2f, Color.BLACK);
+        view.setFocusable(false);
+        view.setClickable(false);
+        view.setGravity(gravity);
+        view.setTextAlignment(alignment);
+        view.setVisibility(View.GONE);
         GradientDrawable background = new GradientDrawable();
         background.setColor(0x66000000);
         background.setCornerRadius(ResUtil.dp2px(8));
-        mDisplayOverlay.setBackground(background);
-        FrameLayout.LayoutParams params = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        params.gravity = Gravity.TOP | Gravity.END;
-        params.setMargins(ResUtil.dp2px(16), ResUtil.dp2px(16), ResUtil.dp2px(16), ResUtil.dp2px(16));
-        mBinding.video.addView(mDisplayOverlay, params);
+        view.setBackground(background);
+        return view;
     }
 
     private void updateDisplayOverlay() {
@@ -1279,23 +1290,69 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         boolean show = isGone(mBinding.control.getRoot()) && (mask & ~CustomSetting.DISPLAY_MINI) != 0;
         // The upstream widget clock also sits top-end (shown with the
         // seek info); hide it while the display overlay is up so the
-        // clock does not appear twice / overlap the overlay. The
-        // bottom-start position/duration the user sees with the
-        // control bar is the control bar itself, not this overlay.
+        // clock does not appear twice / overlap the overlay.
         mBinding.widget.clock.setVisibility(show ? View.GONE : View.VISIBLE);
         if (!show) {
             mDisplayOverlay.setVisibility(View.GONE);
+            mDisplayProgressOverlay.setVisibility(View.GONE);
         } else {
             boolean mini = (mask & CustomSetting.DISPLAY_MINI) != 0;
-            mDisplayOverlay.setTextSize(mini ? 12 : 16);
-            int padding = ResUtil.dp2px(mini ? 6 : 10);
-            mDisplayOverlay.setPadding(padding, padding / 2, padding, padding / 2);
-            mDisplayOverlay.setSingleLine(mini);
-            mDisplayOverlay.setEllipsize(mini ? TextUtils.TruncateAt.END : null);
-            mDisplayOverlay.setText(buildDisplayText(mask, mini));
-            mDisplayOverlay.setVisibility(View.VISIBLE);
+            // Mini compacts everything onto one line at the
+            // bottom-start corner (progress position wins); otherwise
+            // time/speed go top-end and title/progress bottom-start.
+            String topText = mini ? "" : buildDisplayTopText(mask);
+            String bottomText = mini ? buildDisplayText(mask, true) : buildDisplayBottomText(mask);
+            applyDisplayText(mDisplayOverlay, topText, mini);
+            applyDisplayText(mDisplayProgressOverlay, bottomText, mini);
         }
         if (mDisplayActive) App.post(mDisplayRunnable, 1000);
+    }
+
+    private void applyDisplayText(TextView view, String text, boolean mini) {
+        if (text.isEmpty()) {
+            view.setVisibility(View.GONE);
+            return;
+        }
+        view.setTextSize(mini ? 12 : 16);
+        int padding = ResUtil.dp2px(mini ? 6 : 10);
+        view.setPadding(padding, padding / 2, padding, padding / 2);
+        view.setSingleLine(mini);
+        view.setEllipsize(mini ? TextUtils.TruncateAt.END : null);
+        view.setText(text);
+        view.setVisibility(View.VISIBLE);
+    }
+
+    private String buildDisplayTopText(int mask) {
+        List<String> parts = new ArrayList<>();
+        if ((mask & CustomSetting.DISPLAY_TIME) != 0) parts.add(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date()));
+        if ((mask & CustomSetting.DISPLAY_SPEED) != 0) {
+            String speed = displaySpeed();
+            if (!speed.isEmpty()) parts.add(speed);
+        }
+        return String.join(" · ", parts);
+    }
+
+    private String buildDisplayBottomText(int mask) {
+        String title = displayTitle(mask);
+        String progress = "";
+        if ((mask & CustomSetting.DISPLAY_PROGRESS) != 0) {
+            long position = Math.max(0, getActivePlaybackPosition());
+            long duration = getActivePlaybackDuration();
+            if (duration > 0) progress = Util.timeMs(position) + " / " + Util.timeMs(duration) + " (" + position * 100 / duration + "%)";
+            else progress = Util.timeMs(position);
+        }
+        if (title.isEmpty()) return progress;
+        if (progress.isEmpty()) return title;
+        return title + "\n" + progress;
+    }
+
+    private String displayTitle(int mask) {
+        if ((mask & CustomSetting.DISPLAY_TITLE) == 0) return "";
+        String title = Objects.toString(mBinding.widget.title.getText(), "");
+        if (title.isEmpty()) title = getName();
+        String subtitle = Objects.toString(mBinding.widget.subtitle.getText(), "");
+        if (!subtitle.isEmpty() && !title.contains(subtitle)) title = title.isEmpty() ? subtitle : title + " " + subtitle;
+        return title;
     }
 
     private String buildDisplayText(int mask, boolean mini) {
@@ -1580,6 +1637,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
                 break;
             case Player.STATE_READY:
                 hideProgress();
+                hideError();
                 player().reset();
                 mClock.setCallback(this);
                 break;
@@ -1887,6 +1945,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         mDisplayActive = false;
         App.removeCallbacks(mDisplayRunnable);
         if (mDisplayOverlay != null) mDisplayOverlay.setVisibility(View.GONE);
+        if (mDisplayProgressOverlay != null) mDisplayProgressOverlay.setVisibility(View.GONE);
         super.onPause();
     }
 
