@@ -6,7 +6,6 @@ import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
-import android.net.TrafficStats;
 import android.os.Bundle;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -118,8 +117,6 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     private TextView mDisplayOverlay;
     private TextView mDisplayProgressOverlay;
     private Runnable mDisplayRunnable;
-    private long mDisplayLastRxBytes;
-    private long mDisplayLastRxTime;
     private boolean mDisplayActive;
 
     public static void start(Context context) {
@@ -655,7 +652,8 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     // ---- display overlay ("屏顯", CustomSetting display bitmask) ----
     // Same behaviour as leanback VideoActivity (VOD): clock (time) +
-    // speed at the top-end corner, title + playback progress at the
+    // time only at the top-end corner (no network speed in live, per
+    // user request; VOD keeps speed), title + playback progress at the
     // bottom-start corner, mini compacts everything onto one line at
     // the bottom-start corner. Hidden while the control bar (or the
     // channel list / channel info bar, which carry the same info)
@@ -695,7 +693,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     private void updateDisplayOverlay() {
         if (mDisplayOverlay == null || isFinishing() || isDestroyed()) return;
         int mask = CustomSetting.getDisplayMask();
-        boolean show = mDisplayActive && isGone(mBinding.control.getRoot()) && isGone(mBinding.recycler) && isGone(mBinding.widget.bottom) && (mask & ~CustomSetting.DISPLAY_MINI) != 0;
+        boolean show = mDisplayActive && isGone(mBinding.control.getRoot()) && isGone(mBinding.recycler) && isGone(mBinding.widget.bottom) && (mask & ~(CustomSetting.DISPLAY_MINI | CustomSetting.DISPLAY_SPEED)) != 0;
         // The upstream widget clock also sits top-end (inside
         // widget.top, shown with the control bar); hide it while the
         // display overlay is up so the clock does not appear twice.
@@ -730,10 +728,6 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     private String buildDisplayTopText(int mask) {
         List<String> parts = new ArrayList<>();
         if ((mask & CustomSetting.DISPLAY_TIME) != 0) parts.add(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date()));
-        if ((mask & CustomSetting.DISPLAY_SPEED) != 0) {
-            String speed = displaySpeed();
-            if (!speed.isEmpty()) parts.add(speed);
-        }
         return String.join(" · ", parts);
     }
 
@@ -765,10 +759,6 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     private String buildDisplayText(int mask, boolean mini) {
         List<String> parts = new ArrayList<>();
         if ((mask & CustomSetting.DISPLAY_TIME) != 0) parts.add(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date()));
-        if ((mask & CustomSetting.DISPLAY_SPEED) != 0) {
-            String speed = displaySpeed();
-            if (!speed.isEmpty()) parts.add(speed);
-        }
         String progress = displayProgress(mask);
         if (!progress.isEmpty()) parts.add(progress);
         String title = displayTitle(mask);
@@ -778,22 +768,6 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         return mini ? title + " · " + info : title + "\n" + info;
     }
 
-    private String displaySpeed() {
-        // Own TrafficStats sampling: Traffic.setSpeed keeps shared
-        // static state for the buffering indicator, and sampling it
-        // from here too would make both readings alternate near zero.
-        long rxBytes = TrafficStats.getUidRxBytes(getApplicationInfo().uid);
-        if (rxBytes == TrafficStats.UNSUPPORTED) return "";
-        long now = System.currentTimeMillis();
-        long speed = 0;
-        if (mDisplayLastRxTime > 0 && rxBytes >= mDisplayLastRxBytes) {
-            speed = (rxBytes - mDisplayLastRxBytes) * 1000 / Math.max(now - mDisplayLastRxTime, 1);
-        }
-        mDisplayLastRxBytes = rxBytes;
-        mDisplayLastRxTime = now;
-        if (speed < 1024 * 1024) return speed / 1024 + " KB/s";
-        return String.format(Locale.getDefault(), "%.1f MB/s", speed / 1024f / 1024f);
-    }
 
     private void hideCenter() {
         mBinding.widget.statusIcon.setImageResource(R.drawable.ic_widget_play);
