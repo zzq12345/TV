@@ -132,8 +132,12 @@ public class ResUtil {
     }
 
     public static int getTextWidth(String content, int size) {
+        return getTextWidth(App.get(), content, size);
+    }
+
+    public static int getTextWidth(Context context, String content, int size) {
         Paint paint = new Paint();
-        paint.setTextSize(sp2px(size));
+        paint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, getDisplayMetrics(context)));
         return (int) paint.measureText(content);
     }
 }

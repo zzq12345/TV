@@ -66,6 +66,7 @@ public class GroupAdapter extends RecyclerView.Adapter<GroupAdapter.ViewHolder> 
     public void onBindViewHolder(@NonNull ViewHolder holder, int position) {
         Group item = mItems.get(position);
         holder.binding.name.setText(item.getName());
+        holder.binding.getRoot().setOnFocusChangeListener((v, hasFocus) -> holder.binding.name.setSelected(hasFocus));
         holder.binding.getRoot().setOnClickListener(v -> mListener.onItemClick(item));
     }
 

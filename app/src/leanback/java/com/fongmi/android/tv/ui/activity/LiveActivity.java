@@ -309,18 +309,23 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void setWidth(Live live) {
-        int padding = ResUtil.dp2px(52);
-        if (live.getWidth() == 0) for (Group item : live.getGroups()) live.setWidth(Math.max(live.getWidth(), ResUtil.getTextWidth(item.getName(), 16)));
-        int width = live.getWidth() == 0 ? 0 : Math.min(live.getWidth() + padding, ResUtil.getScreenWidth() / 4);
+        // Measure with this activity's (AutoSize-scaled) density, not the
+        // Application's: the locale-wrapped app context can report a reset
+        // density, which made both columns far too narrow and truncated
+        // group/channel names.
+        int padding = ResUtil.dp2px(this, 56);
+        live.setWidth(0);
+        for (Group item : live.getGroups()) live.setWidth(Math.max(live.getWidth(), ResUtil.getTextWidth(this, item.getName(), 16)));
+        int width = live.getWidth() == 0 ? 0 : Math.max(ResUtil.dp2px(this, 150), Math.min(live.getWidth() + padding, ResUtil.getScreenWidth(this) * 3 / 10));
         setWidth(mBinding.group, width);
     }
 
     private Group setWidth(Group group) {
-        int logo = ResUtil.dp2px(60);
-        int padding = ResUtil.dp2px(64);
-        if (group.isKeep()) group.setWidth(0);
-        if (group.getWidth() == 0) for (Channel item : group.getChannel()) group.setWidth(Math.max(group.getWidth(), (item.getLogo().isEmpty() ? 0 : logo) + ResUtil.getTextWidth(item.getNumber() + item.getName(), 16)));
-        int width = group.getWidth() == 0 ? 0 : Math.min(group.getWidth() + padding, ResUtil.getScreenWidth() / 2);
+        int logo = ResUtil.dp2px(this, 48);
+        int padding = ResUtil.dp2px(this, 84);
+        group.setWidth(0);
+        for (Channel item : group.getChannel()) group.setWidth(Math.max(group.getWidth(), (item.getLogo().isEmpty() ? 0 : logo) + ResUtil.getTextWidth(this, item.getNumber() + "  " + item.getShow(), 16)));
+        int width = group.getWidth() == 0 ? 0 : Math.max(ResUtil.dp2px(this, 320), Math.min(group.getWidth() + padding, ResUtil.getScreenWidth(this) * 9 / 20));
         setWidth(mBinding.channel, width);
         return group;
     }
