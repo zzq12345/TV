@@ -1177,6 +1177,33 @@ public class PlayerManager implements ParseCallback {
     }
 
     /**
+     * One-tap on/off for local speech translation from the playback
+     * control bar (VOD and live). Turning off stops recognition for
+     * this playback and suppresses auto-start until the next
+     * video/channel; turning on re-enables it in settings too, so
+     * the button and the settings switch stay in sync, then starts
+     * through the same checks as auto-start (language pack, Exo PCM).
+     * Returns whether translation is running after the tap.
+     */
+    public boolean toggleLocalSpeechTranslation() {
+        if (isAudioSubtitleTranslationEnabled()) {
+            stopAudioSubtitleTranslationAndForgetLive();
+            Notify.show(R.string.local_speech_stopped);
+            return false;
+        }
+        AudioTranslationSetting.putEnabled(AudioTranslationService.LOCAL, true);
+        autoSpeechManualStopKey = null;
+        autoSpeechFailedKey = null;
+        // Always give feedback for a manual tap, even if the
+        // once-per-session auto-start notices already fired.
+        autoSpeechNotices.remove(R.string.local_speech_auto_started);
+        autoSpeechNotices.remove(R.string.local_speech_auto_started_llm);
+        autoSpeechNotices.remove(R.string.local_speech_auto_pack_missing);
+        attemptAutoLocalSpeech();
+        return isAudioSubtitleTranslationEnabled();
+    }
+
+    /**
      * Live subtitle translation carry-over. Channel zaps, line switches
      * and refreshes all funnel through prepareForReplacement(), engine
      * replacement, or a player error, each of which cancels subtitle

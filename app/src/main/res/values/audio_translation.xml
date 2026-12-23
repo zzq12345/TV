@@ -129,4 +129,7 @@
     <string name="local_speech_diag_no_pcm">Speech translation: model loaded, no audio PCM received (use Exo, turn off passthrough/tunneling)</string>
     <string name="local_speech_diag_no_text">Speech translation: audio received, recognition produced no text (check recognition language and volume)</string>
     <string name="local_speech_diag_no_caption">Speech translation: recognized, translation not shown (check translation backend)</string>
+    <string name="local_speech_toggle_on">Translation: On</string>
+    <string name="local_speech_toggle_off">Translation: Off</string>
+    <string name="local_speech_stopped">Speech translation stopped.</string>
 </resources>

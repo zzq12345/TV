@@ -196,6 +196,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mBinding.channel.setListener(this);
         mBinding.epgData.setListener(this);
         mBinding.control.action.text.setOnClickListener(this::onTrack);
+        mBinding.control.action.translate.setOnClickListener(view -> onTranslateToggle());
         mBinding.control.action.audio.setOnClickListener(this::onTrack);
         mBinding.control.action.video.setOnClickListener(this::onTrack);
         mBinding.control.action.home.setOnClickListener(view -> onHome());
@@ -638,9 +639,24 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mBinding.widget.text.setText("");
     }
 
+    private void onTranslateToggle() {
+        player().toggleLocalSpeechTranslation();
+        updateTranslateButton();
+        // Starting may wait for the audio track / PCM; refresh the
+        // label once it has had a chance to come up.
+        mBinding.control.action.translate.postDelayed(this::updateTranslateButton, 1500);
+    }
+
+    private void updateTranslateButton() {
+        boolean on = player().isAudioSubtitleTranslationEnabled();
+        mBinding.control.action.translate.setText(on ? R.string.local_speech_toggle_on : R.string.local_speech_toggle_off);
+        mBinding.control.action.translate.setSelected(on);
+    }
+
     private void showControl(View view) {
         mInput.cancelSeek();
         mBinding.control.getRoot().setVisibility(View.VISIBLE);
+        updateTranslateButton();
         mBinding.widget.top.setVisibility(View.VISIBLE);
         App.post(view::requestFocus, 25);
         setR1Callback();

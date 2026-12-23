@@ -128,4 +128,7 @@
     <string name="local_speech_diag_no_pcm">即時翻譯診斷：模型已載入，未收到音訊 PCM（請用 Exo、關直通/隧道）</string>
     <string name="local_speech_diag_no_text">即時翻譯診斷：已收到音訊，辨識未產出文字（檢查識別語種與音量）</string>
     <string name="local_speech_diag_no_caption">即時翻譯診斷：已辨識，翻譯未顯示（檢查翻譯後端）</string>
+    <string name="local_speech_toggle_on">翻譯：開</string>
+    <string name="local_speech_toggle_off">翻譯：關</string>
+    <string name="local_speech_stopped">即時語音翻譯已關閉。</string>
 </resources>
