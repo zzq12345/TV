@@ -55,6 +55,7 @@
             android:documentLaunchMode="never"
             android:excludeFromRecents="true"
             android:exported="true"
+            android:screenOrientation="sensorLandscape"
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay">
 
@@ -232,6 +233,7 @@
 
         <activity
             android:name=".ui.activity.WebActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|keyboard|keyboardHidden"
             android:screenOrientation="sensorLandscape" />
 
         <activity
@@ -254,9 +256,24 @@
             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
             android:screenOrientation="sensorLandscape" />
 
-        <activity android:name=".ui.activity.TranslationServicesActivity" />
+        <activity
+            android:name=".ui.activity.TranslationServicesActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:screenOrientation="sensorLandscape" />
 
-        <activity android:name=".ui.activity.SubtitleServicesActivity" />
+        <activity
+            android:name=".ui.activity.SubtitleServicesActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:screenOrientation="sensorLandscape" />
+
+        <activity
+            android:name=".ui.activity.CrashActivity"
+            android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation"
+            android:screenOrientation="sensorLandscape" />
+
+        <activity
+            android:name=".ui.activity.RestartActivity"
+            android:screenOrientation="sensorLandscape" />
 
         <activity
             android:name=".ui.activity.SettingOutputActivity"
