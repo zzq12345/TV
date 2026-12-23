@@ -282,6 +282,11 @@ public class CustomSetting {
         Locale locale = getLocale();
         Locale.setDefault(locale);
         Configuration config = new Configuration(context.getResources().getConfiguration());
+        // Preserve display density/font scale: createConfigurationContext
+        // otherwise resets them and breaks AutoSize fullscreen scaling,
+        // making the leanback UI render small and not fill the screen.
+        android.util.DisplayMetrics metrics = context.getResources().getDisplayMetrics();
+        if (metrics.densityDpi > 0) config.densityDpi = metrics.densityDpi;
         config.setLocale(locale);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) config.setLocales(new android.os.LocaleList(locale));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {

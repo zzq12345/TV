@@ -90,6 +90,18 @@ public abstract class BaseActivity extends AppCompatActivity {
     private Resources hackResources(Resources resources) {
         try {
             AutoSizeCompat.autoConvertDensityOfGlobal(resources);
+            // Guarantee fullscreen scaling to the 960dp design width even
+            // if AutoSize was bypassed (e.g. locale-wrapped context reset
+            // density): UI then fills TV and phone landscape alike.
+            android.util.DisplayMetrics metrics = resources.getDisplayMetrics();
+            if (metrics.widthPixels > 0) {
+                float density = metrics.widthPixels / 960f;
+                if (Math.abs(metrics.density - density) > 0.01f) {
+                    metrics.density = density;
+                    metrics.scaledDensity = density * resources.getConfiguration().fontScale;
+                    metrics.densityDpi = (int) (density * 160);
+                }
+            }
             return resources;
         } catch (Exception ignored) {
             return resources;

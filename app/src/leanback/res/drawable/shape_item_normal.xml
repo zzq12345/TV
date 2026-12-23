@@ -7,9 +7,9 @@
     <corners android:radius="4dp" />
 
     <padding
-        android:bottom="8dp"
+        android:bottom="14dp"
         android:left="12dp"
         android:right="12dp"
-        android:top="8dp" />
+        android:top="14dp" />
 
 </shape>
