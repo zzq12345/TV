@@ -113,7 +113,7 @@ public class SettingCustomActivity extends BaseActivity {
         mBinding.homeHistoryText.setText(Setting.getSwitch(CustomSetting.isHomeHistory()));
         mBinding.searchUIText.setText(ResUtil.getStringArray(R.array.select_search_ui)[CustomSetting.getSearchUi()]);
         mBinding.removeAdText.setText(Setting.getSwitch(CustomSetting.isRemoveAdvert()));
-        mBinding.languageText.setText(ResUtil.getStringArray(R.array.select_language)[CustomSetting.getLanguage()]);
+        mBinding.languageText.setText(ResUtil.getStringArray(R.array.select_language)[CustomSetting.getLanguageSetting() + 1]);
         String dir = CustomSetting.getThunderCacheDir();
         mBinding.cacheDirText.setText(TextUtils.isEmpty(dir) ? getString(R.string.none) : dir);
         mBinding.displayText.setText(getDisplayText());
@@ -308,8 +308,8 @@ public class SettingCustomActivity extends BaseActivity {
     }
 
     private void onLanguage(View view) {
-        showChoice(R.string.setting_language, ResUtil.getStringArray(R.array.select_language), CustomSetting.getLanguage(), language -> {
-            CustomSetting.putLanguage(language);
+        showChoice(R.string.setting_language, ResUtil.getStringArray(R.array.select_language), CustomSetting.getLanguageSetting() + 1, language -> {
+            CustomSetting.putLanguage(language - 1);
             refreshTexts();
             Notify.show(R.string.setting_language_restart);
             recreate();

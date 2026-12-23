@@ -536,6 +536,7 @@
     </string-array>
 
     <string-array name="select_language">
+        <item>跟隨系統</item>
         <item>英文</item>
         <item>簡體中文</item>
         <item>繁體中文</item>

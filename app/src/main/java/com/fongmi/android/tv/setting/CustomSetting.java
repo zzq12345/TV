@@ -24,6 +24,7 @@ import java.util.Locale;
  */
 public class CustomSetting {
 
+    public static final int LANGUAGE_SYSTEM = -1;
     public static final int LANGUAGE_ENGLISH = 0;
     public static final int LANGUAGE_CN = 1;
     public static final int LANGUAGE_TW = 2;
@@ -230,16 +231,34 @@ public class CustomSetting {
 
     // ---- language: 0 English, 1 Simplified Chinese, 2 Traditional Chinese ----
 
+    /** Stored choice: -1 follow system (default), 0 English, 1 Simplified, 2 Traditional. */
+    public static int getLanguageSetting() {
+        return Math.clamp(Prefers.getInt("language", LANGUAGE_SYSTEM), LANGUAGE_SYSTEM, LANGUAGE_TW);
+    }
+
+    /** Effective language: manual choice wins, otherwise follow system locale. */
     public static int getLanguage() {
-        int language = Prefers.getInt("language", -1);
-        if (language >= 0) return Math.clamp(language, LANGUAGE_ENGLISH, LANGUAGE_TW);
-        Locale locale = Locale.getDefault();
+        int language = getLanguageSetting();
+        if (language >= 0) return language;
+        Locale locale = systemLocale != null ? systemLocale : Locale.getDefault();
         if (!"zh".equals(locale.getLanguage())) return LANGUAGE_ENGLISH;
-        return "CN".equals(locale.getCountry()) ? LANGUAGE_CN : LANGUAGE_TW;
+        String script = locale.getScript();
+        if ("Hans".equals(script)) return LANGUAGE_CN;
+        if ("Hant".equals(script)) return LANGUAGE_TW;
+        String country = locale.getCountry();
+        return ("TW".equals(country) || "HK".equals(country) || "MO".equals(country)) ? LANGUAGE_TW : LANGUAGE_CN;
     }
 
     public static void putLanguage(int language) {
-        Prefers.put("language", Math.clamp(language, LANGUAGE_ENGLISH, LANGUAGE_TW));
+        Prefers.put("language", Math.clamp(language, LANGUAGE_SYSTEM, LANGUAGE_TW));
+    }
+
+    private static volatile Locale systemLocale;
+
+    /** Capture the real system locale before wrapLocale overrides Locale default. */
+    public static void captureSystemLocale(Context context) {
+        if (systemLocale != null) return;
+        systemLocale = context.getResources().getConfiguration().locale;
     }
 
     public static Locale getLocale() {
@@ -259,6 +278,7 @@ public class CustomSetting {
 
     /** Wrap a base context with the language chosen in personal settings. */
     public static Context wrapLocale(Context context) {
+        captureSystemLocale(context);
         Locale locale = getLocale();
         Locale.setDefault(locale);
         Configuration config = new Configuration(context.getResources().getConfiguration());

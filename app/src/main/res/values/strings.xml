@@ -555,6 +555,7 @@
     </string-array>
 
     <string-array name="select_language">
+        <item>Follow system</item>
         <item>English</item>
         <item>Simplified Chinese</item>
         <item>Traditional Chinese</item>
