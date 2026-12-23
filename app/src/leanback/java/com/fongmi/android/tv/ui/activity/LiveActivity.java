@@ -3,12 +3,18 @@ package com.fongmi.android.tv.ui.activity;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Color;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.net.TrafficStats;
 import android.os.Bundle;
 import android.text.TextUtils;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -50,6 +56,7 @@ import com.fongmi.android.tv.playback.live.LivePlaybackController;
 import com.fongmi.android.tv.playback.live.LivePlaybackHost;
 import com.fongmi.android.tv.player.extractor.Source;
 import com.fongmi.android.tv.service.PlaybackService;
+import com.fongmi.android.tv.setting.CustomSetting;
 import com.fongmi.android.tv.setting.LiveSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.ui.adapter.ChannelAdapter;
@@ -71,15 +78,20 @@ import com.fongmi.android.tv.utils.KeyUtil;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.fongmi.android.tv.utils.Traffic;
+import com.fongmi.android.tv.utils.Util;
 
 import org.greenrobot.eventbus.Subscribe;
 import org.greenrobot.eventbus.ThreadMode;
 
+import java.text.SimpleDateFormat;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.Date;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 
 public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnClickListener, ChannelAdapter.OnClickListener, EpgDataAdapter.OnClickListener, LiveInput.Listener, CustomLiveListView.Callback, PassListener, ConfigListener, LiveListener, LivePlaybackHost {
 
@@ -103,6 +115,12 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     private Channel mChannel;
     private String mPlaybackKey;
     private int count;
+    private TextView mDisplayOverlay;
+    private TextView mDisplayProgressOverlay;
+    private Runnable mDisplayRunnable;
+    private long mDisplayLastRxBytes;
+    private long mDisplayLastRxTime;
+    private boolean mDisplayActive;
 
     public static void start(Context context) {
         context.startActivity(new Intent(context, LiveActivity.class).putExtra("empty", LiveConfig.isEmpty()));
@@ -166,6 +184,8 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mR2 = this::setTraffic;
         mR3 = this::hideInfo;
         mR4 = this::hideUI;
+        mDisplayRunnable = this::updateDisplayOverlay;
+        createDisplayOverlay();
         setRecyclerView();
         setVideoView();
         setViewModel();
@@ -431,6 +451,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         if (isGone(mBinding.recycler)) return;
         mBinding.recycler.setVisibility(View.GONE);
         setPosition();
+        updateDisplayOverlay();
     }
 
     private void showUI() {
@@ -440,6 +461,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         setPosition();
         setUITimer();
         hideEpg();
+        updateDisplayOverlay();
     }
 
     private final PlaybackService.NavigationCallback mNavigationCallback = new PlaybackService.NavigationCallback() {
@@ -621,12 +643,156 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         App.post(view::requestFocus, 25);
         setR1Callback();
         hideInfo();
+        updateDisplayOverlay();
     }
 
     private void hideControl() {
         mBinding.control.getRoot().setVisibility(View.GONE);
         mBinding.widget.top.setVisibility(View.GONE);
         App.removeCallbacks(mR1);
+        updateDisplayOverlay();
+    }
+
+    // ---- display overlay ("屏顯", CustomSetting display bitmask) ----
+    // Same behaviour as leanback VideoActivity (VOD): clock (time) +
+    // speed at the top-end corner, title + playback progress at the
+    // bottom-start corner, mini compacts everything onto one line at
+    // the bottom-start corner. Hidden while the control bar (or the
+    // channel list / channel info bar, which carry the same info)
+    // is shown.
+
+    private void createDisplayOverlay() {
+        // Programmatic overlays inside the video frame: no layout
+        // change, not focusable/clickable so remote focus is untouched.
+        mDisplayOverlay = createDisplayTextView(Gravity.END, View.TEXT_ALIGNMENT_VIEW_END);
+        FrameLayout.LayoutParams topParams = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        topParams.gravity = Gravity.TOP | Gravity.END;
+        topParams.setMargins(ResUtil.dp2px(16), ResUtil.dp2px(16), ResUtil.dp2px(16), ResUtil.dp2px(16));
+        mBinding.video.addView(mDisplayOverlay, topParams);
+        mDisplayProgressOverlay = createDisplayTextView(Gravity.START, View.TEXT_ALIGNMENT_VIEW_START);
+        FrameLayout.LayoutParams bottomParams = new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        bottomParams.gravity = Gravity.BOTTOM | Gravity.START;
+        bottomParams.setMargins(ResUtil.dp2px(16), ResUtil.dp2px(16), ResUtil.dp2px(16), ResUtil.dp2px(16));
+        mBinding.video.addView(mDisplayProgressOverlay, bottomParams);
+    }
+
+    private TextView createDisplayTextView(int gravity, int alignment) {
+        TextView view = new TextView(this);
+        view.setTextColor(Color.WHITE);
+        view.setShadowLayer(4f, 0f, 2f, Color.BLACK);
+        view.setFocusable(false);
+        view.setClickable(false);
+        view.setGravity(gravity);
+        view.setTextAlignment(alignment);
+        view.setVisibility(View.GONE);
+        GradientDrawable background = new GradientDrawable();
+        background.setColor(0x66000000);
+        background.setCornerRadius(ResUtil.dp2px(8));
+        view.setBackground(background);
+        return view;
+    }
+
+    private void updateDisplayOverlay() {
+        if (mDisplayOverlay == null || isFinishing() || isDestroyed()) return;
+        int mask = CustomSetting.getDisplayMask();
+        boolean show = mDisplayActive && isGone(mBinding.control.getRoot()) && isGone(mBinding.recycler) && isGone(mBinding.widget.bottom) && (mask & ~CustomSetting.DISPLAY_MINI) != 0;
+        // The upstream widget clock also sits top-end (inside
+        // widget.top, shown with the control bar); hide it while the
+        // display overlay is up so the clock does not appear twice.
+        mBinding.widget.clock.setVisibility(show ? View.GONE : View.VISIBLE);
+        if (!show) {
+            mDisplayOverlay.setVisibility(View.GONE);
+            mDisplayProgressOverlay.setVisibility(View.GONE);
+        } else {
+            boolean mini = (mask & CustomSetting.DISPLAY_MINI) != 0;
+            String topText = mini ? "" : buildDisplayTopText(mask);
+            String bottomText = mini ? buildDisplayText(mask, true) : buildDisplayBottomText(mask);
+            applyDisplayText(mDisplayOverlay, topText, mini);
+            applyDisplayText(mDisplayProgressOverlay, bottomText, mini);
+        }
+        if (mDisplayActive) App.post(mDisplayRunnable, 1000);
+    }
+
+    private void applyDisplayText(TextView view, String text, boolean mini) {
+        if (text.isEmpty()) {
+            view.setVisibility(View.GONE);
+            return;
+        }
+        view.setTextSize(mini ? 12 : 16);
+        int padding = ResUtil.dp2px(mini ? 6 : 10);
+        view.setPadding(padding, padding / 2, padding, padding / 2);
+        view.setSingleLine(mini);
+        view.setEllipsize(mini ? TextUtils.TruncateAt.END : null);
+        view.setText(text);
+        view.setVisibility(View.VISIBLE);
+    }
+
+    private String buildDisplayTopText(int mask) {
+        List<String> parts = new ArrayList<>();
+        if ((mask & CustomSetting.DISPLAY_TIME) != 0) parts.add(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date()));
+        if ((mask & CustomSetting.DISPLAY_SPEED) != 0) {
+            String speed = displaySpeed();
+            if (!speed.isEmpty()) parts.add(speed);
+        }
+        return String.join(" · ", parts);
+    }
+
+    private String buildDisplayBottomText(int mask) {
+        String title = displayTitle(mask);
+        String progress = displayProgress(mask);
+        if (title.isEmpty()) return progress;
+        if (progress.isEmpty()) return title;
+        return title + "\n" + progress;
+    }
+
+    private String displayProgress(int mask) {
+        if ((mask & CustomSetting.DISPLAY_PROGRESS) == 0) return "";
+        long position = Math.max(0, getActivePlaybackPosition());
+        long duration = getActivePlaybackDuration();
+        if (duration > 0) return Util.timeMs(position) + " / " + Util.timeMs(duration) + " (" + position * 100 / duration + "%)";
+        return Util.timeMs(position);
+    }
+
+    private String displayTitle(int mask) {
+        if ((mask & CustomSetting.DISPLAY_TITLE) == 0) return "";
+        String title = Objects.toString(mBinding.widget.title.getText(), "");
+        if (title.isEmpty() && mChannel != null) title = mChannel.getShow();
+        String subtitle = Objects.toString(mBinding.widget.subtitle.getText(), "");
+        if (!subtitle.isEmpty() && !title.contains(subtitle)) title = title.isEmpty() ? subtitle : title + " " + subtitle;
+        return title;
+    }
+
+    private String buildDisplayText(int mask, boolean mini) {
+        List<String> parts = new ArrayList<>();
+        if ((mask & CustomSetting.DISPLAY_TIME) != 0) parts.add(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date()));
+        if ((mask & CustomSetting.DISPLAY_SPEED) != 0) {
+            String speed = displaySpeed();
+            if (!speed.isEmpty()) parts.add(speed);
+        }
+        String progress = displayProgress(mask);
+        if (!progress.isEmpty()) parts.add(progress);
+        String title = displayTitle(mask);
+        String info = String.join(" · ", parts);
+        if (title.isEmpty()) return info;
+        if (info.isEmpty()) return title;
+        return mini ? title + " · " + info : title + "\n" + info;
+    }
+
+    private String displaySpeed() {
+        // Own TrafficStats sampling: Traffic.setSpeed keeps shared
+        // static state for the buffering indicator, and sampling it
+        // from here too would make both readings alternate near zero.
+        long rxBytes = TrafficStats.getUidRxBytes(getApplicationInfo().uid);
+        if (rxBytes == TrafficStats.UNSUPPORTED) return "";
+        long now = System.currentTimeMillis();
+        long speed = 0;
+        if (mDisplayLastRxTime > 0 && rxBytes >= mDisplayLastRxBytes) {
+            speed = (rxBytes - mDisplayLastRxBytes) * 1000 / Math.max(now - mDisplayLastRxTime, 1);
+        }
+        mDisplayLastRxBytes = rxBytes;
+        mDisplayLastRxTime = now;
+        if (speed < 1024 * 1024) return speed / 1024 + " KB/s";
+        return String.format(Locale.getDefault(), "%.1f MB/s", speed / 1024f / 1024f);
     }
 
     private void hideCenter() {
@@ -638,11 +804,13 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mBinding.widget.bottom.setVisibility(View.VISIBLE);
         setR3Callback();
         setInfo();
+        updateDisplayOverlay();
     }
 
     private void hideInfo() {
         mBinding.widget.bottom.setVisibility(View.GONE);
         App.removeCallbacks(mR3);
+        updateDisplayOverlay();
     }
 
     private void setTraffic() {
@@ -1140,11 +1308,33 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     protected void onStart() {
         super.onStart();
         mClock.stop().start();
+        mDisplayActive = true;
+        updateDisplayOverlay();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        mDisplayActive = true;
+        updateDisplayOverlay();
+    }
+
+    @Override
+    protected void onPause() {
+        mDisplayActive = false;
+        App.removeCallbacks(mDisplayRunnable);
+        if (mDisplayOverlay != null) mDisplayOverlay.setVisibility(View.GONE);
+        if (mDisplayProgressOverlay != null) mDisplayProgressOverlay.setVisibility(View.GONE);
+        super.onPause();
     }
 
     @Override
     protected void onStop() {
         mInput.cancelSeek();
+        mDisplayActive = false;
+        App.removeCallbacks(mDisplayRunnable);
+        if (mDisplayOverlay != null) mDisplayOverlay.setVisibility(View.GONE);
+        if (mDisplayProgressOverlay != null) mDisplayProgressOverlay.setVisibility(View.GONE);
         super.onStop();
         if (PlayerSetting.isBackgroundOff()) mClock.stop();
     }
@@ -1170,7 +1360,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mInput.cancelSeek();
         mClock.release();
         if (isBindingOwner() && isOwner()) Source.get().exit();
-        App.removeCallbacks(mR0, mR1, mR2, mR3, mR4);
+        App.removeCallbacks(mR0, mR1, mR2, mR3, mR4, mDisplayRunnable);
         super.onDestroy();
     }
 }
