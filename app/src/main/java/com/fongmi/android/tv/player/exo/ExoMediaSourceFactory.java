@@ -7,6 +7,7 @@ import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaSegment;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.util.LocalClearKeyLicense;
 import androidx.media3.common.util.PlaybackRequestHeaders;
 import androidx.media3.database.StandaloneDatabaseProvider;
@@ -326,7 +327,20 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
                 .setDrmSessionManagerProvider(new ClearKeyAwareDrmSessionManagerProvider(drmProvider))
                 .setSubtitleParserFactory(subtitleParserFactory);
         factory.setLoadErrorHandlingPolicy(sabr ? SABR_LOAD_POLICY : loadErrorHandlingPolicy);
-        return new ContentTypeResolvingMediaSource.Factory(factory, dataSourceFactory);
+        // DASH manifest tolerance: an MPD with raw "&" in its segment
+        // URLs is not valid XML and Media3 refuses it outright
+        // ("Manifest Malformed / unterminated entity ref"). Items
+        // resolved as DASH get the same default factory over a
+        // repairing data source (MpdRepairDataSource), so sideloaded
+        // subtitles, DRM and the load policy behave as before; every
+        // other type keeps the plain factory.
+        DefaultMediaSourceFactory dashFactory = new DefaultMediaSourceFactory(
+                MpdRepairDataSource.wrap(dataSourceFactory), extractorsFactory)
+                .setDrmSessionManagerProvider(new ClearKeyAwareDrmSessionManagerProvider(drmProvider))
+                .setSubtitleParserFactory(subtitleParserFactory);
+        dashFactory.setLoadErrorHandlingPolicy(sabr ? SABR_LOAD_POLICY : loadErrorHandlingPolicy);
+        return new ContentTypeResolvingMediaSource.Factory(
+                new DashAwareMediaSourceFactory(factory, dashFactory), dataSourceFactory);
     }
 
     public static MediaSource.Factory createAudioClipSourceFactory(DataSource.Factory dataSource) {
@@ -343,6 +357,56 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
         // FLAG_DEFER_SEEK_FOR_CUES, so HTTP Matroska sources seek for
         // cues eagerly (an extra range request) instead of deferring.
         return new DefaultExtractorsFactory();
+    }
+
+    /**
+     * Routes items the content-type resolver labelled DASH to the
+     * factory whose data source repairs malformed MPDs; everything
+     * else delegates unchanged. The resolver normalises every DASH
+     * signal (.mpd path, format markers, probed {@code <MPD}) to
+     * {@link MimeTypes#APPLICATION_MPD} before delegating, so the mime
+     * check is the whole routing rule.
+     */
+    private static final class DashAwareMediaSourceFactory implements MediaSource.Factory {
+
+        private final MediaSource.Factory delegate;
+        private final MediaSource.Factory dashDelegate;
+
+        DashAwareMediaSourceFactory(MediaSource.Factory delegate, MediaSource.Factory dashDelegate) {
+            this.delegate = delegate;
+            this.dashDelegate = dashDelegate;
+        }
+
+        @NonNull
+        @Override
+        public MediaSource.Factory setDrmSessionManagerProvider(@NonNull DrmSessionManagerProvider provider) {
+            DrmSessionManagerProvider clearKeyAware = new ClearKeyAwareDrmSessionManagerProvider(provider);
+            delegate.setDrmSessionManagerProvider(clearKeyAware);
+            dashDelegate.setDrmSessionManagerProvider(clearKeyAware);
+            return this;
+        }
+
+        @NonNull
+        @Override
+        public MediaSource.Factory setLoadErrorHandlingPolicy(@NonNull LoadErrorHandlingPolicy policy) {
+            delegate.setLoadErrorHandlingPolicy(policy);
+            dashDelegate.setLoadErrorHandlingPolicy(policy);
+            return this;
+        }
+
+        @NonNull
+        @Override
+        public @C.ContentType int[] getSupportedTypes() {
+            return delegate.getSupportedTypes();
+        }
+
+        @NonNull
+        @Override
+        public MediaSource createMediaSource(@NonNull MediaItem mediaItem) {
+            boolean dash = mediaItem.localConfiguration != null
+                    && MimeTypes.APPLICATION_MPD.equals(mediaItem.localConfiguration.mimeType);
+            return (dash ? dashDelegate : delegate).createMediaSource(mediaItem);
+        }
     }
 
     /**
