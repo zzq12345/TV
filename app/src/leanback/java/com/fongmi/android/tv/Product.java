@@ -6,6 +6,14 @@ import com.fongmi.android.tv.utils.ResUtil;
 
 public class Product {
 
+    // Leanback layouts are scaled by AutoSize to a 960dp design width
+    // (see leanback AndroidManifest), and BaseActivity forces the same
+    // density. Poster sizes must therefore be computed in design dp and
+    // converted with that density, not with the application context:
+    // on a phone the app context still reports portrait, so the old
+    // screen-width math produced posters only half a row wide.
+    private static final float DESIGN_WIDTH = 960f;
+
     public static int getDeviceType() {
         return 0;
     }
@@ -18,17 +26,24 @@ public class Product {
         return style.isLand() ? getColumn() - 1 : getColumn();
     }
 
+    private static float getDensity() {
+        int longSide = Math.max(ResUtil.getScreenWidth(), ResUtil.getScreenHeight());
+        return longSide > 0 ? longSide / DESIGN_WIDTH : 1f;
+    }
+
     public static int[] getSpec(Style style) {
         int column = getColumn(style);
-        int space = ResUtil.dp2px(48) + ResUtil.dp2px(16 * (column - 1));
-        if (style.isOval()) space += ResUtil.dp2px(column * 16);
+        float space = 48 + 16 * (column - 1);
+        if (style.isOval()) space += column * 16;
         return getSpec(space, column, style);
     }
 
-    public static int[] getSpec(int space, int column, Style style) {
-        int base = ResUtil.getScreenWidth() - space;
-        int width = base / column;
-        int height = (int) (width / style.getRatio());
+    // space is in design dp (960dp-wide layout), not pixels.
+    public static int[] getSpec(float space, int column, Style style) {
+        float density = getDensity();
+        float widthDp = (DESIGN_WIDTH - space) / column;
+        int width = Math.round(widthDp * density);
+        int height = Math.round(width / style.getRatio());
         return new int[]{width, height};
     }
 }
