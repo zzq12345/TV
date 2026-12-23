@@ -30,15 +30,13 @@ public class BrowseTree {
     private static final String LIVE = "LIVE";
     public static final String VOD_KEEP = "VOD_KEEP";
     public static final String LIVE_KEEP = "LIVE_KEEP";
-    private static final MediaItem ROOT_ITEM = folder(ROOT, "影視");
-    private static final MediaItem VOD_FOLDER = build(VOD, true, false, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, "點播", null, icon(R.drawable.ic_nav_vod), null);
-    private static final MediaItem LIVE_FOLDER;
-
-    static {
+    private static MediaItem rootItem() { return folder(ROOT, ResUtil.getString(R.string.app_name)); }
+    private static MediaItem vodFolder() { return build(VOD, true, false, MediaMetadata.MEDIA_TYPE_FOLDER_MIXED, ResUtil.getString(R.string.browse_vod), null, icon(R.drawable.ic_nav_vod), null); }
+    private static MediaItem liveFolder() {
         Bundle extras = new Bundle();
         extras.putInt(CONTENT_STYLE_BROWSABLE_HINT, CONTENT_STYLE_LIST);
-        MediaMetadata meta = new MediaMetadata.Builder().setTitle("直播").setArtworkUri(Uri.parse(icon(R.drawable.ic_nav_live))).setIsBrowsable(true).setIsPlayable(false).setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).setExtras(extras).build();
-        LIVE_FOLDER = new MediaItem.Builder().setMediaId(LIVE).setMediaMetadata(meta).build();
+        MediaMetadata meta = new MediaMetadata.Builder().setTitle(ResUtil.getString(R.string.browse_live)).setArtworkUri(Uri.parse(icon(R.drawable.ic_nav_live))).setIsBrowsable(true).setIsPlayable(false).setMediaType(MediaMetadata.MEDIA_TYPE_FOLDER_MIXED).setExtras(extras).build();
+        return new MediaItem.Builder().setMediaId(LIVE).setMediaMetadata(meta).build();
     }
 
     public static void clear() {
@@ -55,7 +53,7 @@ public class BrowseTree {
     }
 
     public static MediaItem getRootItem() {
-        return ROOT_ITEM;
+        return rootItem();
     }
 
     @NonNull
@@ -70,7 +68,7 @@ public class BrowseTree {
     @NonNull
     private static ImmutableList<MediaItem> getChildrenInternal(@NonNull String parentId) throws Exception {
         return switch (parentId) {
-            case ROOT -> ImmutableList.of(VOD_FOLDER, LIVE_FOLDER);
+            case ROOT -> ImmutableList.of(vodFolder(), liveFolder());
             case VOD -> ImmutableList.<MediaItem>builder().add(getItem(VOD_KEEP)).addAll(VodBrowse.getHistory()).build();
             case LIVE -> ImmutableList.<MediaItem>builder().add(getItem(LIVE_KEEP)).addAll(LiveBrowse.getGroups()).build();
             case VOD_KEEP -> VodBrowse.getFavorites();
@@ -86,9 +84,9 @@ public class BrowseTree {
     @Nullable
     public static MediaItem getItem(@NonNull String mediaId) throws Exception {
         return switch (mediaId) {
-            case ROOT -> ROOT_ITEM;
-            case VOD -> VOD_FOLDER;
-            case LIVE -> LIVE_FOLDER;
+            case ROOT -> rootItem();
+            case VOD -> vodFolder();
+            case LIVE -> liveFolder();
             case VOD_KEEP, LIVE_KEEP -> folder(mediaId, ResUtil.getString(R.string.keep), R.drawable.ic_browse_keep);
             default -> mediaId.startsWith(LiveBrowse.LIVE_GROUP) || mediaId.startsWith(LiveBrowse.LIVE_CH) ? LiveBrowse.getItem(mediaId) : VodBrowse.getItem(mediaId);
         };

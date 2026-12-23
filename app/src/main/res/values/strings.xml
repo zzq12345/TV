@@ -807,4 +807,11 @@
     <string name="content_translation_ocr_korean">Korean</string>
     <string name="content_translation_ocr_progress">Recognizing subtitles %1$d</string>
 
+    <string name="browse_vod">VOD</string>
+    <string name="browse_live">Live</string>
+    <string name="doh_system">System</string>
+    <string name="doh_tencent">Tencent</string>
+    <string name="doh_alibaba">Alibaba</string>
+    <string name="doh_overseas">Best overseas</string>
+    <string name="doh_mainland">Best in mainland China</string>
 </resources>

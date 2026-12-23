@@ -253,16 +253,38 @@ public class CustomSetting {
         }
     }
 
+    private static volatile Context localizedBase;
+    private static volatile Context localizedContext;
+    private static volatile int localizedLanguage = -1;
+
     /** Wrap a base context with the language chosen in personal settings. */
     public static Context wrapLocale(Context context) {
         Locale locale = getLocale();
         Locale.setDefault(locale);
         Configuration config = new Configuration(context.getResources().getConfiguration());
         config.setLocale(locale);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) config.setLocales(new android.os.LocaleList(locale));
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.JELLY_BEAN_MR1) {
             return context.createConfigurationContext(config);
         }
         return new ContextWrapper(context);
+    }
+
+    /**
+     * Locale-wrapped view of a long-lived context (the Application),
+     * refreshed when the chosen language changes. Resource lookups
+     * through the raw Application context would otherwise keep the
+     * system language (e.g. simplified values under English labels).
+     */
+    public static Context localizedContext(Context context) {
+        int language = getLanguage();
+        Context cached = localizedContext;
+        if (cached != null && localizedBase == context && localizedLanguage == language) return cached;
+        Context wrapped = wrapLocale(context);
+        localizedBase = context;
+        localizedContext = wrapped;
+        localizedLanguage = language;
+        return wrapped;
     }
 
     // ---- thunder cache dir ----

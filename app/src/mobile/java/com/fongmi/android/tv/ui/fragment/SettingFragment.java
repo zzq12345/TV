@@ -37,6 +37,7 @@ import com.fongmi.android.tv.ui.dialog.LiveDialog;
 import com.fongmi.android.tv.ui.dialog.RestoreDialog;
 import com.fongmi.android.tv.ui.dialog.SiteDialog;
 import com.fongmi.android.tv.ui.dialog.ThemeDialog;
+import com.fongmi.android.tv.utils.DohUtil;
 import com.fongmi.android.tv.utils.FileUtil;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.PermissionUtil;
@@ -73,7 +74,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
 
     private String[] getDohList() {
         List<String> list = new ArrayList<>();
-        for (Doh item : VodConfig.get().getDoh()) list.add(item.getName());
+        for (Doh item : VodConfig.get().getDoh()) list.add(DohUtil.displayName(item.getName()));
         return list.toArray(new String[0]);
     }
 
@@ -304,7 +305,7 @@ public class SettingFragment extends BaseFragment implements ConfigListener, Sit
     private void setDoh(Doh doh) {
         OkHttp.dns().setDoh(doh);
         Setting.putDoh(doh.toString());
-        mBinding.dohText.setText(doh.getName());
+        mBinding.dohText.setText(DohUtil.displayName(doh.getName()));
     }
 
     private void onCache(View view) {

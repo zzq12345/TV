@@ -37,6 +37,7 @@ import com.fongmi.android.tv.bean.Url;
 import com.fongmi.android.tv.databinding.DialogTrackBinding;
 import com.fongmi.android.tv.playback.vod.VodPlaybackController;
 import com.fongmi.android.tv.player.PlayerManager;
+import com.fongmi.android.tv.setting.CustomSetting;
 import com.fongmi.android.tv.player.track.TrackUtil;
 import com.fongmi.android.tv.ui.activity.PlaybackActivity;
 import com.fongmi.android.tv.ui.activity.VideoActivity;
@@ -60,7 +61,7 @@ public final class TrackDialog extends BaseBottomSheetDialog implements Player.L
     private int type;
 
     public TrackDialog() {
-        this.provider = new DefaultTrackNameProvider(App.get().getResources());
+        this.provider = new DefaultTrackNameProvider(CustomSetting.localizedContext(App.get()).getResources());
     }
 
     public static TrackDialog create() {

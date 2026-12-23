@@ -15,6 +15,7 @@ import com.fongmi.android.tv.player.audio.SherpaModelManager.LanguagePack;
 import com.fongmi.android.tv.player.subtitle.FreeTextTranslation;
 import com.fongmi.android.tv.setting.AudioTranslationSetting;
 import com.fongmi.android.tv.utils.Notify;
+import com.fongmi.android.tv.utils.ResUtil;
 import com.github.catvod.utils.Trans;
 import com.k2fsa.sherpa.onnx.OnlineRecognizer;
 import com.k2fsa.sherpa.onnx.OnlineStream;
@@ -89,9 +90,8 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     private static final long FRAGMENT_HOLD_MS = 1_500;
     private static final double CJK_SKIP_RATIO = 0.5;
     // Shown as the subtitle while the model loads so the default
-    // local path never looks silently dead. Not a string resource:
-    // sessions have no Context, same constraint as caption text.
-    private static final String LOADING_TEXT = "本地語音辨識模型載入中…";
+    // local path never looks silently dead.
+    private static String loadingText() { return ResUtil.getString(R.string.local_speech_loading); }
 
     private final TimedPcmBuffer queue;
     private final AudioFormat format;
@@ -197,7 +197,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
 
     @Override
     public String getSubtitle() {
-        if (!ready && getError() == 0 && !isFinished() && sessionState.get() != CLOSED) return LOADING_TEXT;
+        if (!ready && getError() == 0 && !isFinished() && sessionState.get() != CLOSED) return loadingText();
         long nowMs = SystemClock.elapsedRealtime();
         long endedAtMs = finishingAtMs;
         long positionUs = playbackPositionUs;
@@ -206,9 +206,9 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         if (!text.isEmpty() || endedAtMs >= 0 || isFinished()) return text;
         // Never silent: after a grace period, say which stage is stuck.
         if (nowMs - openedAtMs < 8_000) return text;
-        if (pcmChunksFed == 0) return "即時翻譯診斷：模型已載入，未收到音訊 PCM（請用 Exo、關直通/隧道）";
-        if (lastPartialAtMs == 0) return "即時翻譯診斷：已收到音訊，辨識未產出文字（檢查識別語種與音量）";
-        if (nowMs - lastCaptionAtMs > 8_000) return "即時翻譯診斷：已辨識，翻譯未顯示（檢查翻譯後端）";
+        if (pcmChunksFed == 0) return ResUtil.getString(R.string.local_speech_diag_no_pcm);
+        if (lastPartialAtMs == 0) return ResUtil.getString(R.string.local_speech_diag_no_text);
+        if (nowMs - lastCaptionAtMs > 8_000) return ResUtil.getString(R.string.local_speech_diag_no_caption);
         return text;
     }
 

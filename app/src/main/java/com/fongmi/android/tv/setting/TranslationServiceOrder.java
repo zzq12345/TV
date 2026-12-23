@@ -31,7 +31,7 @@ final class TranslationServiceOrder {
     }
 
     static <S> Comparator<S> byDisplayName(ToIntFunction<S> label) {
-        Resources resources = App.get().getResources();
+        Resources resources = CustomSetting.localizedContext(App.get()).getResources();
         Collator collator = Collator.getInstance(resources.getConfiguration().getLocales().get(0));
         return Comparator.comparing(service -> resources.getString(label.applyAsInt(service)), collator);
     }

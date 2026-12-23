@@ -125,4 +125,8 @@
     <string name="local_speech_auto_started">Local speech subtitles started. The first captions appear after the model loads.</string>
     <string name="local_speech_auto_started_llm">Speech subtitles started: local recognition, large-model translation.</string>
     <string name="local_speech_backend_failed">The selected translation backend is not responding, so subtitles show the recognized original. Check the backend address, key and model in settings.</string>
+    <string name="local_speech_loading">Loading local speech recognition model…</string>
+    <string name="local_speech_diag_no_pcm">Speech translation: model loaded, no audio PCM received (use Exo, turn off passthrough/tunneling)</string>
+    <string name="local_speech_diag_no_text">Speech translation: audio received, recognition produced no text (check recognition language and volume)</string>
+    <string name="local_speech_diag_no_caption">Speech translation: recognized, translation not shown (check translation backend)</string>
 </resources>

@@ -124,4 +124,8 @@
     <string name="local_speech_auto_started">本地語音字幕已開啟，模型載入後顯示首句字幕。</string>
     <string name="local_speech_auto_started_llm">即時語音翻譯已開啟：本地辨識、大模型翻譯。</string>
     <string name="local_speech_backend_failed">所選翻譯後端沒有回應，字幕先顯示辨識原文。請到設定檢查後端地址、Key 與模型。</string>
+    <string name="local_speech_loading">本地語音辨識模型載入中…</string>
+    <string name="local_speech_diag_no_pcm">即時翻譯診斷：模型已載入，未收到音訊 PCM（請用 Exo、關直通/隧道）</string>
+    <string name="local_speech_diag_no_text">即時翻譯診斷：已收到音訊，辨識未產出文字（檢查識別語種與音量）</string>
+    <string name="local_speech_diag_no_caption">即時翻譯診斷：已辨識，翻譯未顯示（檢查翻譯後端）</string>
 </resources>

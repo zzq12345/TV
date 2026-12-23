@@ -23,6 +23,7 @@ import androidx.annotation.StringRes;
 import androidx.core.content.ContextCompat;
 
 import com.fongmi.android.tv.App;
+import com.fongmi.android.tv.setting.CustomSetting;
 
 public class ResUtil {
 
@@ -99,15 +100,15 @@ public class ResUtil {
     }
 
     public static String getString(@StringRes int resId) {
-        return App.get().getResources().getString(resId);
+        return CustomSetting.localizedContext(App.get()).getResources().getString(resId);
     }
 
     public static String getString(@StringRes int resId, Object... formatArgs) {
-        return App.get().getResources().getString(resId, formatArgs);
+        return CustomSetting.localizedContext(App.get()).getResources().getString(resId, formatArgs);
     }
 
     public static String[] getStringArray(@ArrayRes int resId) {
-        return App.get().getResources().getStringArray(resId);
+        return CustomSetting.localizedContext(App.get()).getResources().getStringArray(resId);
     }
 
     public static TypedArray getTypedArray(@ArrayRes int resId) {

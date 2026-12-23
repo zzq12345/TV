@@ -27,7 +27,7 @@ public final class SubtitleServiceSetting {
     }
 
     private static boolean hasChineseName(Service service) {
-        String name = App.get().getString(service.label);
+        String name = CustomSetting.localizedContext(App.get()).getString(service.label);
         return name.codePoints().anyMatch(codePoint -> Character.UnicodeScript.of(codePoint) == Character.UnicodeScript.HAN);
     }
 

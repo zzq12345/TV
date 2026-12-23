@@ -17,6 +17,7 @@ import androidx.annotation.Nullable;
 import androidx.core.os.HandlerCompat;
 
 import com.fongmi.android.tv.receiver.RuntimeReceiver;
+import com.fongmi.android.tv.setting.CustomSetting;
 import com.fongmi.android.tv.ui.dialog.SpiderDialog;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.RuntimeInstaller;
@@ -95,8 +96,12 @@ public class App extends Application implements Application.ActivityLifecycleCal
 
     @Override
     protected void attachBaseContext(Context base) {
-        super.attachBaseContext(base);
+        // Runtime first so Prefers can read the chosen language,
+        // then wrap so App-level resources follow it too.
         Runtime.set(base);
+        Context wrapped = CustomSetting.wrapLocale(base);
+        super.attachBaseContext(wrapped);
+        Runtime.set(wrapped);
         Runtime.setActivity(App::activity);
         Runtime.setToast(text -> App.post(() -> Notify.show(text)));
         Runtime.setDialog(SpiderDialog::show);

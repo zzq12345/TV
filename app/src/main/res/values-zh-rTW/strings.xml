@@ -770,4 +770,27 @@
     <string name="content_translation_ocr_korean">韓文</string>
     <string name="content_translation_ocr_progress">正在辨識字幕 %1$d</string>
 
+    <string name="browse_vod">點播</string>
+    <string name="browse_live">直播</string>
+    <string name="doh_system">系統</string>
+    <string name="doh_tencent">騰訊</string>
+    <string name="doh_alibaba">阿里</string>
+    <string name="doh_overseas">適合境外</string>
+    <string name="doh_mainland">適合境內</string>
+    <string-array name="select_engine">
+        <item>EXO</item>
+        <item>MPV</item>
+    </string-array>
+
+    <string-array name="select_motion">
+        <item>@string/setting_off</item>
+        <item>60 fps</item>
+        <item>120 fps</item>
+    </string-array>
+
+    <string-array name="select_render">
+        <item>Surface</item>
+        <item>Texture</item>
+    </string-array>
+
 </resources>
