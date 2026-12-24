@@ -7,6 +7,8 @@ import android.os.Looper;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.media3.common.AudioAttributes;
+import androidx.media3.common.C;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PriorityTaskManager;
 import androidx.media3.common.audio.AudioProcessor;
@@ -22,6 +24,7 @@ import androidx.media3.exoplayer.audio.AudioRendererEventListener;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.audio.DefaultAudioSink;
 import androidx.media3.exoplayer.libass.LibassPlaybackSession;
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.source.preload.DefaultPreloadManager;
 import androidx.media3.exoplayer.text.TextOutput;
@@ -38,6 +41,7 @@ import com.fongmi.android.tv.setting.SpeedSetting;
 import com.github.catvod.utils.Auth;
 
 import java.util.ArrayList;
+import java.util.List;
 
 public final class ExoUtil {
 
@@ -79,10 +83,10 @@ public final class ExoUtil {
     }
 
     static RenderersFactory buildRenderersFactory() {
-        return new ExoRenderersFactory(null, null, null, null, 0);
+        return new ExoRenderersFactory(null, null, null, null, null, 0);
     }
 
-    static RenderersFactory buildRenderersFactory(@Nullable AudioProcessor audioProcessor, @Nullable TextOutput secondaryTextOutput, @Nullable LibassPlaybackSession libassPlaybackSession, DecoderManager decoderManager, int motionFps, boolean decoderPrewarmingEnabled) {
+    static RenderersFactory buildRenderersFactory(@Nullable AudioProcessor audioProcessor, @Nullable TextOutput secondaryTextOutput, @Nullable LibassPlaybackSession libassPlaybackSession, DecoderManager decoderManager, @Nullable PreferredDecoders preferredDecoders, int motionFps, boolean decoderPrewarmingEnabled) {
         // Upstream 5.9.8 configures the factory through private
         // DefaultRenderersFactory setters (setSecondaryTextOutput,
         // setAudioProcessors, LibassPlaybackSession
@@ -92,9 +96,35 @@ public final class ExoUtil {
         // buildAudioSink hooks; only the two setters that exist
         // (shim setEnableRuntimeUpdates, public prewarming) are
         // applied here.
-        return new ExoRenderersFactory(audioProcessor, secondaryTextOutput, libassPlaybackSession, decoderManager, motionFps)
+        return new ExoRenderersFactory(audioProcessor, secondaryTextOutput, libassPlaybackSession, decoderManager, preferredDecoders, motionFps)
                 .setEnableRuntimeUpdates(true)
                 .experimentalSetEnableMediaCodecVideoRendererPrewarming(decoderPrewarmingEnabled);
+    }
+
+    /**
+     * Preferred MediaCodec decoder names per track type (upstream
+     * keeps this state in the private DecoderManager). Held by the
+     * session, read by the renderers factory's MediaCodecSelector
+     * on every codec query, so changes apply to renderers created
+     * afterwards without rebuilding the factory.
+     */
+    static final class PreferredDecoders {
+
+        private volatile String audio = "";
+        private volatile String video = "";
+
+        String get(@C.TrackType int trackType) {
+            return switch (trackType) {
+                case C.TRACK_TYPE_AUDIO -> audio;
+                case C.TRACK_TYPE_VIDEO -> video;
+                default -> "";
+            };
+        }
+
+        void set(@C.TrackType int trackType, String name) {
+            if (trackType == C.TRACK_TYPE_AUDIO) audio = name;
+            else if (trackType == C.TRACK_TYPE_VIDEO) video = name;
+        }
     }
 
     private static AudioSink buildAudioSink(Context context, boolean enableFloatOutput, boolean enableAudioOutputPlaybackParams, @Nullable AudioProcessor audioProcessor) {
@@ -109,12 +139,13 @@ public final class ExoUtil {
         @Nullable private final TextOutput secondaryTextOutput;
         @Nullable private final LibassPlaybackSession libassPlaybackSession;
 
-        private ExoRenderersFactory(@Nullable AudioProcessor audioProcessor, @Nullable TextOutput secondaryTextOutput, @Nullable LibassPlaybackSession libassPlaybackSession, @Nullable DecoderManager decoderManager, int motionFps) {
+        private ExoRenderersFactory(@Nullable AudioProcessor audioProcessor, @Nullable TextOutput secondaryTextOutput, @Nullable LibassPlaybackSession libassPlaybackSession, @Nullable DecoderManager decoderManager, @Nullable PreferredDecoders preferredDecoders, int motionFps) {
             super(App.get(), motionFps == 0 ? 60 : motionFps, 480, motionFps != 0);
             this.audioProcessor = audioProcessor;
             this.secondaryTextOutput = secondaryTextOutput;
             this.libassPlaybackSession = libassPlaybackSession;
             if (decoderManager != null) setDecoderManager(decoderManager);
+            if (preferredDecoders != null) setPreferredDecoderSelector(decoderManager, preferredDecoders);
             setEnableDecoderFallback(true);
             setEnableSurfaceControlFrameRetention(true);
             // Degraded: extension renderers OFF (upstream turns them
@@ -132,9 +163,39 @@ public final class ExoUtil {
             setAudioPassthroughEnabled(OutputSetting.isAudioPassThrough());
             setDolbyVisionOutputPolicy(OutputSetting.getDolbyVisionOutputPolicy());
             // Degraded: upstream also calls
-            // experimentalSetEnableDolbyVisionP7Fel(true); neither the
-            // public factory nor the shim has it, so Profile 7 FEL
-            // enhancement stays off (base-layer DV still applies).
+            // experimentalSetEnableDolbyVisionHdr10PlusConversion(true)
+            // (automatic Dolby Vision to HDR10+ conversion) and
+            // experimentalSetEnableDolbyVisionP7Fel(true); neither
+            // the public media3 1.11.2 factory nor the shim has
+            // either method, so both stay OFF here -- no DV->HDR10+
+            // conversion and no Profile 7 FEL enhancement. The
+            // Dolby Vision output policy above is likewise only
+            // recorded by the shim factory, not applied to a public
+            // renderer. Do not report DV conversion as working.
+        }
+
+        /**
+         * Wraps the DecoderManager mode filter (installed by
+         * setDecoderManager) and moves the preferred decoder name
+         * for the mime type's track type to the front of the
+         * compatible list. If the named codec is not compatible
+         * with this stream (or not in the secure/tunneling list
+         * being queried) the order is left unchanged -- the
+         * preference never makes an incompatible codec selectable.
+         */
+        private void setPreferredDecoderSelector(@Nullable DecoderManager decoderManager, PreferredDecoders preferredDecoders) {
+            MediaCodecSelector base = decoderManager != null ? decoderManager.createMediaCodecSelector() : MediaCodecSelector.DEFAULT;
+            setMediaCodecSelector((mimeType, requiresSecureDecoder, requiresTunnelingDecoder) -> {
+                List<MediaCodecInfo> infos = base.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder);
+                String preferred = preferredDecoders.get(MimeTypes.isAudio(mimeType) ? C.TRACK_TYPE_AUDIO
+                        : MimeTypes.isVideo(mimeType) ? C.TRACK_TYPE_VIDEO : C.TRACK_TYPE_UNKNOWN);
+                if (preferred.isEmpty() || infos.size() < 2 || infos.get(0).name.equals(preferred)) return infos;
+                List<MediaCodecInfo> reordered = new ArrayList<>(infos.size());
+                for (MediaCodecInfo info : infos) if (info.name.equals(preferred)) reordered.add(info);
+                if (reordered.isEmpty()) return infos;
+                for (MediaCodecInfo info : infos) if (!info.name.equals(preferred)) reordered.add(info);
+                return reordered;
+            });
         }
 
         @Override

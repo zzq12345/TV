@@ -453,7 +453,7 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
     }
 
     @Override
-    public boolean addSubtitleTrack(MediaItem.SubtitleConfiguration subtitle, boolean select, Consumer<@NullableType TrackSelectionOverride> onCompleted) {
+    public boolean addSubtitleTrack(MediaItem.SubtitleConfiguration subtitle, boolean select, java.util.function.Consumer<@org.jspecify.annotations.Nullable TrackSelectionOverride> onCompleted) {
         if (!select || getSubtitleAdditionSupport(true) != SideloadedSubtitleSupport.DYNAMIC_ADDITION) return false;
         // One-argument addSubtitle is what the old AAR has; it has
         // no completion callback, so the selection is matched back
@@ -480,7 +480,7 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
         return null;
     }
 
-    private record PendingSubtitleAddition(MediaItem.SubtitleConfiguration subtitle, Consumer<@NullableType TrackSelectionOverride> onCompleted) {
+    private record PendingSubtitleAddition(MediaItem.SubtitleConfiguration subtitle, java.util.function.Consumer<@org.jspecify.annotations.Nullable TrackSelectionOverride> onCompleted) {
     }
 
     @Override
@@ -503,10 +503,21 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
         return C.TIME_UNSET;
     }
 
+    public boolean supportsAudioDecoderModes() {
+        // Degraded: the NewTV2 mpv AAR has no
+        // player.getSupportedDecoderModes and no audio decoder modes
+        // at all (video only, see getAvailableDecoderModes), so the
+        // audio FFmpeg row stays in its needs-update state.
+        return false;
+    }
+
     @Override
-    public List<DecoderMode> getSupportedDecoderModes(@C.TrackType int trackType) {
-        // Degraded: no MpvDecoderMode.getSupportedModes on the old
-        // AAR; video modes only, as in the 5.9.3 custom build.
+    public List<DecoderMode> getAvailableDecoderModes(@C.TrackType int trackType) {
+        // Degraded: official renamed getSupportedDecoderModes to
+        // getAvailableDecoderModes and delegates to
+        // player.getAvailableDecoderModes, absent from the old AAR
+        // (as is MpvDecoderMode.getSupportedModes); video modes only,
+        // as in the 5.9.3 custom build.
         return trackType == C.TRACK_TYPE_VIDEO ? List.of(DecoderMode.AUTO, DecoderMode.HARDWARE, DecoderMode.FFMPEG) : List.of();
     }
 
@@ -522,11 +533,35 @@ public class MpvPlayerEngine implements PlayerEngine, Player.Listener {
 
     @Override
     public void setDecoderMode(@C.TrackType int trackType, DecoderMode mode) {
-        if (!getSupportedDecoderModes(trackType).contains(mode)) return;
+        if (!getAvailableDecoderModes(trackType).contains(mode)) return;
         // Degraded: persist only (see getDecoderMode); the caller
         // already saves through PlayerSetting, this keeps the engine
         // contract without pretending the AAR applied it.
         PlayerSetting.putDecoderMode(PlayerSetting.ENGINE_MPV, trackType, mode);
+    }
+
+    @Override
+    public List<String> getDecoderNames(@C.TrackType int trackType) {
+        // Degraded: no player.getMediaCodecDecoderNames on the old
+        // AAR, and a preferred name could not be applied anyway (see
+        // setPreferredDecoderName), so no names are offered; the
+        // panel shows its unavailable state instead.
+        return List.of();
+    }
+
+    @Override
+    public void setPreferredDecoderName(@C.TrackType int trackType, String name) {
+        // Degraded: no player.setPreferredDecoderName on the old AAR;
+        // unlike the decoder mode there is no mpv-config path for a
+        // preferred MediaCodec name, so this is a no-op rather than
+        // persisting a preference the player never applies.
+    }
+
+    @Override
+    public boolean canRetryAfterDecoderNameChange(@Nullable PlaybackException error, @C.TrackType int trackType) {
+        // Degraded: no player.canRetryAfterDecoderNameChange on the
+        // old AAR (and the name change itself is a no-op above).
+        return false;
     }
 
     @Override

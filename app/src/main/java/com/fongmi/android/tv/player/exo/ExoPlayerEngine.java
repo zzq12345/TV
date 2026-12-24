@@ -26,7 +26,6 @@ import androidx.media3.common.text.SubtitleOffsets;
 import androidx.media3.common.text.SubtitleSelection.PrimaryResult;
 import androidx.media3.common.text.SubtitleSelectionState;
 import androidx.media3.common.util.Consumer;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.decoder.ffmpeg.FfmpegMotionInterpolationController;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.exoplayer.analytics.ActivePlaybackResources;
@@ -34,6 +33,9 @@ import androidx.media3.exoplayer.analytics.AnalyticsListener;
 import androidx.media3.exoplayer.audio.CapturingAudioProcessor;
 import androidx.media3.exoplayer.iso.IsoDiscPreparation;
 import androidx.media3.exoplayer.iso.IsoNavigationPlayerController;
+import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.preload.NextMediaItemPreload;
 import androidx.media3.exoplayer.text.SubtitleTrackInfo;
@@ -280,9 +282,14 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
     }
 
     @Override
-    public List<DecoderMode> getSupportedDecoderModes(@C.TrackType int trackType) {
-        // Degraded: exoplayer DecoderMode shim has no
-        // getSupportedModes; audio/video support every mode (5.9.3).
+    public List<DecoderMode> getAvailableDecoderModes(@C.TrackType int trackType) {
+        // Degraded: upstream DecoderManager.getAvailableDecoderModes
+        // (context, trackType) is a private-variant API and the shim
+        // has no equivalent; audio/video keep offering every mode
+        // (5.9.3 custom behaviour), other track types none. Note
+        // FFMPEG remains listed even though this build has no ffmpeg
+        // extension renderer (see ExoUtil) -- selecting it stays on
+        // MediaCodec, as before.
         return getDecoderMode(trackType) == null ? List.of() : List.of(DecoderMode.values());
     }
 
@@ -295,9 +302,64 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
 
     @Override
     public void setDecoderMode(@C.TrackType int trackType, DecoderMode mode) {
+        // Choosing a mode supersedes any preferred decoder name
+        // (PlayerSetting.putDecoderMode drops the saved name too).
+        session.setPreferredDecoderName(trackType, "");
         androidx.media3.exoplayer.DecoderMode exoMode = androidx.media3.exoplayer.DecoderMode.fromCommonDecoderMode(mode);
         if (trackType == C.TRACK_TYPE_AUDIO) session.decoderManager().selectAudioDecoder(exoMode);
         else if (trackType == C.TRACK_TYPE_VIDEO) session.decoderManager().selectVideoDecoder(exoMode);
+    }
+
+    @Override
+    public List<String> getDecoderNames(@C.TrackType int trackType) {
+        // Degraded: upstream DecoderManager.getDecoderNames(context,
+        // trackType) is private-variant only. Public equivalent:
+        // MediaCodecSelector.DEFAULT for the currently selected
+        // track's mime type, i.e. names actually compatible with
+        // what is playing. With no selected track of this type the
+        // compatible set is unknown, so the list is empty (the
+        // setting panel refreshes on track changes) instead of
+        // listing every system decoder, most of which could not
+        // decode the stream. Secure/tunneling-only variants are not
+        // listed; see ExoUtil for how a chosen name is applied.
+        Format format = trackType == C.TRACK_TYPE_AUDIO ? player.getAudioFormat()
+                : trackType == C.TRACK_TYPE_VIDEO ? player.getVideoFormat() : null;
+        if (format == null || format.sampleMimeType == null) return List.of();
+        try {
+            List<String> names = new ArrayList<>();
+            for (MediaCodecInfo info : MediaCodecSelector.DEFAULT.getDecoderInfos(format.sampleMimeType, false, false)) {
+                if (!names.contains(info.name)) names.add(info.name);
+            }
+            return names;
+        } catch (MediaCodecUtil.DecoderQueryException e) {
+            return List.of();
+        }
+    }
+
+    @Override
+    public void setPreferredDecoderName(@C.TrackType int trackType, String name) {
+        // Stored on the session and applied by the renderers
+        // factory's MediaCodecSelector (ExoUtil), which moves the
+        // named codec to the front of the compatible list. A named
+        // decoder implies AUTO mode (PlayerSetting stores it that
+        // way); resetting the mode here keeps the HARDWARE/SOFTWARE
+        // filter from excluding the chosen codec. Degraded vs
+        // upstream: public media3 cannot force a running renderer
+        // to recreate its codec, so the name takes effect on the
+        // next renderer (re)creation / re-prepare, not guaranteed
+        // mid-stream.
+        session.setPreferredDecoderName(trackType, name);
+        if (!name.isEmpty()) {
+            if (trackType == C.TRACK_TYPE_AUDIO) session.decoderManager().selectAudioDecoder(androidx.media3.exoplayer.DecoderMode.AUTO);
+            else if (trackType == C.TRACK_TYPE_VIDEO) session.decoderManager().selectVideoDecoder(androidx.media3.exoplayer.DecoderMode.AUTO);
+        }
+    }
+
+    @Override
+    public boolean canRetryAfterDecoderNameChange(@Nullable PlaybackException error, @C.TrackType int trackType) {
+        // Degraded: no DecoderManager.canRetryAfterDecoderNameChange
+        // on the shim; same decoder-error test as a mode change.
+        return isDecoderError(error);
     }
 
     @Override
@@ -371,9 +433,11 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
     @Override
     public SideloadedSubtitleSupport getSubtitleAdditionSupport(boolean select) {
         // Degraded: public ExoPlayer has no sideloaded-subtitle
-        // addition (upstream Player.getSubtitleAdditionSupport /
-        // addSubtitleTrack are private-variant APIs; the support enum
-        // lives on PlayerEngine). Manual subtitles (select=true) take
+        // addition (upstream now delegates to the navigation
+        // controller / private SideloadedSubtitlePlayer, neither of
+        // which exists on the public-media3 shim; the support enum
+        // lives on PlayerEngine). Only the callback type follows
+        // upstream (java.util.function.Consumer + JSpecify). Manual subtitles (select=true) take
         // the MEDIA_ITEM_CONFIGURATION path -- PlayerManager stores
         // the subtitle on the spec and restarts playback with it in
         // subtitleConfigurations. Translated subtitles (select=false)
@@ -391,7 +455,7 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
     }
 
     @Override
-    public boolean addSubtitleTrack(MediaItem.SubtitleConfiguration subtitle, boolean select, Consumer<@NullableType TrackSelectionOverride> onCompleted) {
+    public boolean addSubtitleTrack(MediaItem.SubtitleConfiguration subtitle, boolean select, java.util.function.Consumer<@org.jspecify.annotations.Nullable TrackSelectionOverride> onCompleted) {
         // Degraded: see getSubtitleAdditionSupport. The subtitle is
         // added by rebuilding the current MediaItem with it appended
         // to subtitleConfigurations and resuming at the current
@@ -409,7 +473,7 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
         long positionMs = Math.max(0, player.getCurrentPosition());
         Player.Listener[] listener = new Player.Listener[1];
         boolean[] completed = {false};
-        Consumer<@NullableType TrackSelectionOverride> completeOnce = selection -> {
+        java.util.function.Consumer<@org.jspecify.annotations.Nullable TrackSelectionOverride> completeOnce = selection -> {
             if (completed[0]) return;
             completed[0] = true;
             player.removeListener(listener[0]);

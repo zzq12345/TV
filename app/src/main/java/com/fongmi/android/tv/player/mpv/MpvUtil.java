@@ -1,8 +1,11 @@
 package com.fongmi.android.tv.player.mpv;
 
 import android.content.pm.PackageManager;
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 
 import androidx.annotation.Nullable;
+import androidx.media3.common.C;
 import androidx.media3.common.Player;
 import androidx.media3.mpvplayer.MpvAndroidOptions;
 import androidx.media3.mpvplayer.MpvPlayer;
@@ -14,12 +17,16 @@ import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.player.subtitle.ExternalFont;
 import com.fongmi.android.tv.player.track.TrackUtil;
 import com.fongmi.android.tv.setting.OutputSetting;
+import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.setting.PreloadSetting;
 import com.fongmi.android.tv.setting.SubtitleSetting;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.github.catvod.utils.Path;
 import com.github.catvod.utils.RuntimeModule;
+import com.google.common.base.Supplier;
+import com.google.common.base.Suppliers;
+import com.google.common.collect.ImmutableSet;
 
 import org.json.JSONException;
 
@@ -31,6 +38,7 @@ public final class MpvUtil {
 
     private static final String ASSET_CA_FILE = "cacert.pem";
     private static final int VULKAN_1_2 = 0x00402000;
+    private static final Supplier<ImmutableSet<String>> SYSTEM_DECODERS = Suppliers.memoize(MpvUtil::getSystemDecoderNames);
     private static String runtimeError;
     private static boolean runtimeLoaded;
 
@@ -96,15 +104,30 @@ public final class MpvUtil {
 
     static MpvPlayer buildPlayer(Player.Listener listener, MpvPlayerConfig config) {
         // Degraded: the NewTV2 mpv AAR has no MpvDecoderMode /
-        // MpvSubtitleContentLoader, so neither the saved decoder mode
-        // nor the whole-track subtitle content loader can be handed
-        // to the player. mpv hwdec stays with mpv config; subtitle
+        // MpvSubtitleContentLoader and no player.setDecoderMode /
+        // setPreferredDecoderName, so neither the saved decoder mode
+        // (video or audio), the preferred decoder names nor the
+        // whole-track subtitle content loader can be handed to the
+        // player. mpv hwdec stays with mpv config; subtitle
         // translation content still works on the Exo path.
+        // getPreferredDecoderName below is kept as pure app-layer
+        // validation of the saved name for PlayerManager/the panel.
         if (RuntimeModule.MPV.isInstalled()) loadRuntime();
         MpvPlayer player = new MpvPlayer.Builder(App.get()).setConfig(config).build();
         player.setTrackSelectionParameters(TrackUtil.buildSelectionParameters(player.getTrackSelectionParameters().buildUpon()));
         player.addListener(listener);
         return player;
+    }
+
+    public static String getPreferredDecoderName(@C.TrackType int trackType) {
+        String name = PlayerSetting.getPreferredDecoderName(PlayerSetting.ENGINE_MPV, trackType);
+        return name.isEmpty() || SYSTEM_DECODERS.get().contains(name) ? name : "";
+    }
+
+    private static ImmutableSet<String> getSystemDecoderNames() {
+        ImmutableSet.Builder<String> names = ImmutableSet.builder();
+        for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) if (!info.isEncoder()) names.add(info.getName());
+        return names.build();
     }
 
     public static void applySubtitleStyle(MpvPlayer player) {
@@ -131,8 +154,11 @@ public final class MpvUtil {
         // therefore unused here; proxy:// media URIs are resolved at
         // the app layer in MpvPlayerEngine instead) and no
         // addAndroidPlaybackDefaults / setPreferDirectVideoOutput on
-        // the Android options (the direct-video-output preference
-        // does not apply on the old AAR, and motionFps is always 0,
+        // the Android options, and no
+        // setEnableDolbyVisionHdr10PlusConversion (Dolby Vision to
+        // HDR10+ conversion stays off; the direct-video-output
+        // preference does not apply on the old AAR, and motionFps is
+        // always 0,
         // see getMotionFps). Upstream also dropped the app
         // DataSource factory in 5.9.8, matching this degraded build.
         // Core playback, TLS CA, subtitle options, Android options

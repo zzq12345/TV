@@ -53,7 +53,7 @@ public final class DecoderSettingDialog {
             panel = null;
             if (player == null) return;
             panel = new DecoderSettingPanel(binding, player);
-            panel.bind();
+            panel.bind(this);
         }
 
         @Override
@@ -85,7 +85,7 @@ public final class DecoderSettingDialog {
             panel = null;
             if (player == null) return;
             panel = new DecoderSettingPanel(binding, player);
-            panel.bind();
+            panel.bind(this);
         }
 
         @Override

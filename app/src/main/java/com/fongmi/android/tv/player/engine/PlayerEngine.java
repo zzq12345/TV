@@ -21,7 +21,6 @@ import androidx.media3.common.text.SubtitleOffsets;
 import androidx.media3.common.text.SubtitleSelection.PrimaryResult;
 import androidx.media3.common.text.SubtitleSelectionState;
 import androidx.media3.common.util.Consumer;
-import androidx.media3.common.util.NullableType;
 import androidx.media3.exoplayer.text.SubtitleTrackInfo;
 import androidx.media3.ui.PlayerView;
 
@@ -166,7 +165,7 @@ public interface PlayerEngine {
 
     void release();
 
-    default List<DecoderMode> getSupportedDecoderModes(@C.TrackType int trackType) {
+    default List<DecoderMode> getAvailableDecoderModes(@C.TrackType int trackType) {
         return List.of();
     }
 
@@ -176,6 +175,17 @@ public interface PlayerEngine {
     }
 
     default void setDecoderMode(@C.TrackType int trackType, DecoderMode mode) {
+    }
+
+    default List<String> getDecoderNames(@C.TrackType int trackType) {
+        return List.of();
+    }
+
+    default void setPreferredDecoderName(@C.TrackType int trackType, String name) {
+    }
+
+    default boolean canRetryAfterDecoderNameChange(@Nullable PlaybackException error, @C.TrackType int trackType) {
+        return false;
     }
 
     default boolean canRetryAfterDecoderChange(@Nullable PlaybackException error, @C.TrackType int trackType, DecoderMode mode) {
@@ -320,7 +330,11 @@ public interface PlayerEngine {
         return SideloadedSubtitleSupport.UNAVAILABLE;
     }
 
-    default boolean addSubtitleTrack(MediaItem.SubtitleConfiguration subtitle, boolean select, Consumer<@NullableType TrackSelectionOverride> onCompleted) {
+    // Callback type follows upstream (java.util.function.Consumer +
+    // JSpecify, plain Java -- no private media3 API). The addition
+    // itself stays degraded as described above: engines override
+    // this instead of delegating to a private SideloadedSubtitlePlayer.
+    default boolean addSubtitleTrack(MediaItem.SubtitleConfiguration subtitle, boolean select, java.util.function.Consumer<@org.jspecify.annotations.Nullable TrackSelectionOverride> onCompleted) {
         return false;
     }
 
