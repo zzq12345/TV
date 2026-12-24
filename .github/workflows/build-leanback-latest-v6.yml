@@ -1,4 +1,4 @@
-name: Build leanback APK (5.9.8 custom) v6
+name: Build leanback APK (custom) v6
 
 on:
   workflow_dispatch:
@@ -17,13 +17,21 @@ jobs:
     # later runs restore it from actions/cache.
     timeout-minutes: 120
     steps:
-      - name: Checkout fongmi-latest (5.9.8 custom source)
+      - name: Checkout fongmi-latest (custom source)
         uses: actions/checkout@v4
         with:
-          # Always build the 5.9.8 custom branch, whichever branch this
+          # Always build the custom branch, whichever branch this
           # workflow file was uploaded to / run from. This file only needs
           # to live on the default branch so it shows in the Actions list.
           ref: fongmi-latest
+
+      - name: Read version (sync official versionName)
+        id: version
+        run: |
+          VERSION=$(grep -oP 'versionName\s+"\K[^"]+' app/build.gradle | head -1)
+          test -n "$VERSION"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Building version $VERSION (official naming: leanback-<abi>-$VERSION.apk)"
 
       - name: Set up JDK 21
         uses: actions/setup-java@v4
@@ -173,13 +181,28 @@ jobs:
           path: build.log
           if-no-files-found: ignore
 
+      - name: Rename APKs (official naming + version)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir -p dist
+          for apk in app/build/outputs/apk/leanback/release/*.apk; do
+            case "$apk" in
+              *arm64-v8a*|*arm64_v8a*) abi=arm64_v8a ;;
+              *armeabi-v7a*|*armeabi_v7a*) abi=armeabi_v7a ;;
+              *) abi=universal ;;
+            esac
+            cp "$apk" "dist/leanback-${abi}-${VERSION}.apk"
+          done
+          ls -lh dist
+
       - name: List APKs
         run: |
-          find app/build/outputs/apk -name "*.apk" -print -exec ls -lh {} \; -exec sha256sum {} \;
+          find dist -name "*.apk" -print -exec ls -lh {} \; -exec sha256sum {} \;
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: leanback-5.9.8-custom-apk
-          path: app/build/outputs/apk/leanback/release/*.apk
+          name: leanback-${{ steps.version.outputs.version }}-custom-apk
+          path: dist/*.apk
           if-no-files-found: error
