@@ -232,12 +232,17 @@ final class AvsHardware {
         // with a TV picture, and must not shadow the chip.
         List<String[]> hardware = new ArrayList<>();
         try {
-            for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
-                if (info.isEncoder()) continue;
+            MediaCodecInfo[] codecInfos =
+                    new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos();
+            if (codecInfos == null) return null;
+            for (MediaCodecInfo info : codecInfos) {
+                if (info == null || info.isEncoder() || info.getName() == null) continue;
                 String[] types = info.getSupportedTypes();
+                if (types == null) continue;
                 List<String> lowered = new ArrayList<>(types.length);
                 boolean hardwareAccelerated = false;
                 for (String type : types) {
+                    if (type == null) continue;
                     String mime = type.toLowerCase(Locale.ROOT);
                     lowered.add(mime);
                     if (!hardwareAccelerated) {
@@ -260,11 +265,11 @@ final class AvsHardware {
                     hardware.add(entry);
                 }
             }
+            return chooseMime(kind, hardware);
         } catch (Exception e) {
             Log.w(TAG, "MediaCodecList probe failed", e);
             return null;
         }
-        return chooseMime(kind, hardware);
     }
 
     /**
@@ -282,8 +287,9 @@ final class AvsHardware {
     static String chooseMime(Kind kind, List<String[]> hardware) {
         List<String> types = new ArrayList<>();
         for (String[] entry : hardware) {
+            if (entry == null) continue;
             for (int i = 1; i < entry.length; i++) {
-                if (!types.contains(entry[i])) types.add(entry[i]);
+                if (entry[i] != null && !types.contains(entry[i])) types.add(entry[i]);
             }
         }
         List<String> wanted = new ArrayList<>(kind.candidates);
@@ -295,11 +301,18 @@ final class AvsHardware {
             case AVS3 -> List.of("avs3");
         };
         for (String[] entry : hardware) {
+            if (entry == null || entry.length == 0 || entry[0] == null) continue;
             String name = entry[0].toLowerCase(Locale.ROOT);
             boolean named = false;
             for (String token : tokens) if (name.contains(token)) named = true;
             if (!named) continue;
-            for (int i = 1; i < entry.length; i++) if (isAvsMime(entry[i])) return entry[i];
+            for (int i = 1; i < entry.length; i++) {
+                // A component named for this codec may still register only
+                // another kind's MIME type (e.g. a "cavs" component that
+                // only exposes video/avs2); labelling this kind with that
+                // type would hand the stream to the wrong decoder.
+                if (isAvsMime(entry[i]) && !namesOtherKind(entry[i], kind)) return entry[i];
+            }
         }
         if (kind != Kind.AVS_PLUS) {
             for (String generic : List.of("video/avs", "video/cavs", "video/avst", "video/x-cavs")) {
@@ -307,6 +320,14 @@ final class AvsHardware {
             }
         }
         return null;
+    }
+
+    /** Whether a MIME type explicitly names a different AVS kind than {@code kind}. */
+    private static boolean namesOtherKind(String mime, Kind kind) {
+        for (Kind other : Kind.values()) {
+            if (other != kind && namesCodec(mime, other)) return true;
+        }
+        return false;
     }
 
     /**
@@ -336,7 +357,7 @@ final class AvsHardware {
     static List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> hardwareFirst(
             @Nullable String mimeType,
             List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> infos) {
-        if (!isAvsMime(mimeType) || infos.size() < 2) return infos;
+        if (!isAvsMime(mimeType) || infos == null || infos.size() < 2) return infos;
         List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> reordered =
                 new ArrayList<>(infos.size());
         for (androidx.media3.exoplayer.mediacodec.MediaCodecInfo info : infos) {
@@ -427,11 +448,10 @@ final class AvsHardware {
             return this;
         }
 
-        @Override
-        public ExtractorsFactory experimentalSetCodecsToParseWithinGopSampleDependencies(int codecs) {
-            delegate.experimentalSetCodecsToParseWithinGopSampleDependencies(codecs);
-            return this;
-        }
+        // No experimentalSetCodecsToParseWithinGopSampleDependencies here:
+        // Media3 1.11.2's ExtractorsFactory no longer declares it (the
+        // delegate keeps its H.264/H.265 default internally), so an
+        // @Override of it does not compile against the public API.
 
         @Override
         public ExtractorsFactory setParseHagcMetadata(boolean parseHagcMetadata) {
@@ -452,9 +472,13 @@ final class AvsHardware {
                     wrapped[i] = new TsExtractor(
                             TsExtractor.MODE_SINGLE_PMT, extractorFlags, parserFactory,
                             new TimestampAdjuster(0),
-                            // CEA-608 exposed pre-emptively, as DefaultExtractorsFactory does.
-                            new PayloadReaderFactory(0, List.of(new Format.Builder()
-                                    .setSampleMimeType(MimeTypes.APPLICATION_CEA608).build())),
+                            // Empty caption formats, as DefaultExtractorsFactory
+                            // passes for progressive TS: a pre-emptive CEA-608
+                            // format here would add a spurious text track to
+                            // every ordinary progressive TS stream (that
+                            // pre-emption is the HLS factory's behaviour, not
+                            // the progressive one's).
+                            new PayloadReaderFactory(0, List.of()),
                             TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES);
                 } else {
                     wrapped[i] = extractors[i];
@@ -510,11 +534,9 @@ final class AvsHardware {
             return this;
         }
 
-        @Override
-        public HlsExtractorFactory experimentalSetCodecsToParseWithinGopSampleDependencies(int codecs) {
-            fallback.experimentalSetCodecsToParseWithinGopSampleDependencies(codecs);
-            return this;
-        }
+        // No experimentalSetCodecsToParseWithinGopSampleDependencies here:
+        // Media3 1.11.2's HlsExtractorFactory no longer declares it, so an
+        // @Override of it does not compile against the public API.
 
         @Override
         public Format getOutputTextFormat(Format sourceFormat) {
@@ -794,8 +816,19 @@ final class AvsHardware {
         private boolean seenKeyframe;
         private long packetTimeUs = C.TIME_UNSET;
         private final ByteArrayOutputStream packet = new ByteArrayOutputStream();
+        /** The current PES packet exceeded the size cap; drop it whole. */
+        private boolean packetOverflow;
+        /**
+         * Trailing bytes of the last PES packet that are a prefix of a
+         * start code ({@code 00}, {@code 00 00} or {@code 00 00 01}), held
+         * back so a start code split across PES packets is still recognised
+         * as one unit boundary instead of merging two pictures into one AU.
+         */
+        @Nullable private byte[] carry;
         /** Sequence header / extension / user data waiting to ride with the next picture. */
-        @Nullable private byte[] prefix;
+        @Nullable private ByteArrayOutputStream prefix;
+        /** Prefix size at the last split-sequence-header parse attempt. */
+        private int prefixParsedSize;
         /** The picture being assembled, its PTS and whether it is a keyframe. */
         @Nullable private ByteArrayOutputStream pending;
         private long pendingTimeUs = C.TIME_UNSET;
@@ -806,7 +839,13 @@ final class AvsHardware {
         private long packetSerial;
         /** Last format actually emitted, so stuffing-only repeats do not restart the decoder. */
         @Nullable private StartCodes.Sequence emittedSequence;
-        @Nullable private List<Byte> emittedCsd;
+        @Nullable private byte[] emittedCsd;
+        /**
+         * A format change whose sequence header arrived while the previous
+         * AU was still pending; emitted only after that AU is output, so
+         * the old AU is not tagged with the new format.
+         */
+        @Nullable private StartCodes.Sequence deferredFormat;
         /** PTS of the last picture started, for interpolating packed pictures / missing PTS. */
         private long lastPictureTimeUs = C.TIME_UNSET;
 
@@ -820,15 +859,28 @@ final class AvsHardware {
             idGenerator.generateNewId();
             formatId = idGenerator.getFormatId();
             output = extractorOutput.track(idGenerator.getTrackId(), C.TRACK_TYPE_VIDEO);
+            // A sequence header seen before the track existed still has to
+            // produce the format; emitFormat no longer marks it emitted
+            // while output is null, and this covers the header arriving
+            // only once, before createTracks.
+            if (sequence != null) {
+                deferredFormat = null;
+                emitFormat(sequence);
+            }
         }
 
         @Override
         public void seek() {
             packet.reset();
+            packetOverflow = false;
+            carry = null;
             prefix = null;
+            prefixParsedSize = 0;
             pending = null;
             pendingTimeUs = C.TIME_UNSET;
+            pendingKeyframe = false;
             pendingPictures = 0;
+            pendingPacket = -1;
             lastPictureTimeUs = C.TIME_UNSET;
             seenKeyframe = false;
             packetTimeUs = C.TIME_UNSET;
@@ -837,6 +889,7 @@ final class AvsHardware {
         @Override
         public void packetStarted(long pesTimeUs, int flags) {
             packet.reset();
+            packetOverflow = false;
             packetSerial++;
             packetTimeUs = pesTimeUs;
             // A new PTS means the picture being assembled is complete. A
@@ -851,7 +904,11 @@ final class AvsHardware {
         public void consume(ParsableByteArray data) {
             int left = data.bytesLeft();
             if (left <= 0) return;
-            if (packet.size() > MAX_PACKET_BYTES) {
+            if (packetOverflow || packet.size() + left > MAX_PACKET_BYTES) {
+                // Drop the whole packet in packetFinished, not just its
+                // tail: emitting the first MAX_PACKET_BYTES as if they were
+                // a complete picture hands a truncated AU to the decoder.
+                packetOverflow = true;
                 data.skipBytes(left);
                 return;
             }
@@ -862,34 +919,60 @@ final class AvsHardware {
 
         @Override
         public void packetFinished() {
-            byte[] data = packet.toByteArray();
+            packetFinished(false);
+        }
+
+        private void packetFinished(boolean endOfInput) {
+            byte[] packetBytes = packet.toByteArray();
             packet.reset();
-            if (data.length == 0) return;
-            List<int[]> codes = StartCodes.scan(data);
-            StartCodes.Sequence seq = StartCodes.sequenceHeader(data);
-            if (seq != null) {
-                byte[] bytes = StartCodes.csdBytes(data);
-                // The unit runs to the next start code, so it can carry a
-                // varying amount of stuffing (0x80 / zero bytes) from one
-                // GOP to the next. That is not a format change: re-emitting
-                // the format for it restarted the vendor decoder every GOP
-                // and flashed green. Compare with the stuffing trimmed
-                // (the csd itself is kept as first seen, untrimmed).
-                if (!seq.equals(sequence) || !trimmed(bytes).equals(trimmed(sequenceBytes))) {
-                    sequence = seq;
-                    if (bytes != null) sequenceBytes = bytes;
-                    emitFormat(seq);
+            if (packetOverflow) {
+                packetOverflow = false;
+                carry = null;
+                prefix = null;
+                prefixParsedSize = 0;
+                pending = null;
+                pendingPictures = 0;
+                // The dropped packet may have carried the keyframe (or part
+                // of it) later pictures reference; wait for the next intra.
+                seenKeyframe = false;
+                emitDeferredFormat();
+                return;
+            }
+            byte[] data = packetBytes;
+            if (carry != null) {
+                data = new byte[carry.length + packetBytes.length];
+                System.arraycopy(carry, 0, data, 0, carry.length);
+                System.arraycopy(packetBytes, 0, data, carry.length, packetBytes.length);
+                carry = null;
+            }
+            if (!endOfInput) {
+                int hold = partialStartCodeSuffix(data);
+                if (hold > 0) {
+                    carry = Arrays.copyOfRange(data, data.length - hold, data.length);
+                    data = Arrays.copyOf(data, data.length - hold);
                 }
             }
+            if (data.length == 0) return;
+            discardOversizedPending();
+            List<int[]> codes = StartCodes.scan(data);
+            maybeUpdateSequence(data);
             if (codes.isEmpty()) {
-                // No start code at all: raw continuation of the picture being assembled.
+                // No start code at all: raw continuation of the picture (or
+                // of the prefix unit, e.g. a sequence header split across
+                // PES packets) being assembled.
                 if (pending != null) pending.write(data, 0, data.length);
+                else appendPrefixContinuation(data, 0, data.length);
+                finishPacket();
                 return;
             }
             // Walk the units in stream order, never reordering them. Bytes
-            // before the first start code continue the picture being assembled.
+            // before the first start code continue the picture (or prefix
+            // unit) being assembled.
             int lead = codes.get(0)[0];
-            if (lead > 0 && pending != null) pending.write(data, 0, lead);
+            if (lead > 0) {
+                if (pending != null) pending.write(data, 0, lead);
+                else appendPrefixContinuation(data, 0, lead);
+            }
             boolean firstPictureInPacket = true;
             for (int index = 0; index < codes.size(); index++) {
                 int offset = codes.get(index)[0];
@@ -905,7 +988,7 @@ final class AvsHardware {
                             && (pendingPacket == packetSerial
                             || (packetTimeUs != C.TIME_UNSET && packetTimeUs == pendingTimeUs));
                     if (fieldPair) {
-                        if (prefix != null) current.write(prefix, 0, prefix.length);
+                        writePrefixTo(current);
                         prefix = null;
                         current.write(data, offset, end - offset);
                         pendingPictures++;
@@ -922,7 +1005,7 @@ final class AvsHardware {
                         }
                         lastPictureTimeUs = timeUs;
                         ByteArrayOutputStream next = new ByteArrayOutputStream();
-                        if (prefix != null) next.write(prefix, 0, prefix.length);
+                        writePrefixTo(next);
                         next.write(data, offset, end - offset);
                         pending = next;
                         prefix = null;
@@ -935,21 +1018,96 @@ final class AvsHardware {
                 } else if (pending != null) {
                     pending.write(data, offset, end - offset);
                 } else {
-                    byte[] unit = Arrays.copyOfRange(data, offset, end);
-                    if (prefix == null) {
-                        prefix = unit;
-                    } else {
-                        byte[] joined = Arrays.copyOf(prefix, prefix.length + unit.length);
-                        System.arraycopy(unit, 0, joined, prefix.length, unit.length);
-                        prefix = joined;
-                    }
+                    appendPrefix(data, offset, end - offset);
                 }
+            }
+            finishPacket();
+        }
+
+        /** Length of the trailing partial start code in data (0-3), to hold for the next PES. */
+        private static int partialStartCodeSuffix(byte[] data) {
+            int length = data.length;
+            if (length >= 3 && data[length - 3] == 0 && data[length - 2] == 0
+                    && data[length - 1] == 1) {
+                return 3;
+            }
+            if (length >= 2 && data[length - 2] == 0 && data[length - 1] == 0) return 2;
+            if (length >= 1 && data[length - 1] == 0) return 1;
+            return 0;
+        }
+
+        private void finishPacket() {
+            discardOversizedPending();
+            // A first sequence header split across PES packets only becomes
+            // parseable once its continuation has joined the prefix; the
+            // packet that carried its start code could not emit the format.
+            // Reparse only once the prefix has at least doubled, so a stream
+            // of non-picture units with no sequence header does not copy and
+            // rescan the whole prefix on every packet (flushPending parses
+            // the assembled AU once, which covers the remaining cases).
+            if (prefix == null) {
+                prefixParsedSize = 0;
+            } else if (!formatEmitted
+                    && (prefixParsedSize == 0 || prefix.size() >= prefixParsedSize * 2)) {
+                prefixParsedSize = prefix.size();
+                maybeUpdateSequence(prefix.toByteArray());
+            }
+        }
+
+        private void discardOversizedPending() {
+            if (pending == null || pending.size() <= MAX_PACKET_BYTES) return;
+            // Continuations joined across PES packets are not bounded by
+            // the per-packet cap; a stream with no picture boundary would
+            // otherwise buffer without limit. Drop the AU and wait for the
+            // next intra picture, which later pictures may reference.
+            pending = null;
+            pendingPictures = 0;
+            seenKeyframe = false;
+            emitDeferredFormat();
+        }
+
+        private void appendPrefix(byte[] data, int offset, int length) {
+            if (prefix == null) prefix = new ByteArrayOutputStream();
+            if (prefix.size() + length > MAX_PACKET_BYTES) {
+                prefix = null;
+                return;
+            }
+            prefix.write(data, offset, length);
+        }
+
+        /** Continuation bytes only join a prefix unit that already started. */
+        private void appendPrefixContinuation(byte[] data, int offset, int length) {
+            if (prefix != null) appendPrefix(data, offset, length);
+        }
+
+        private void writePrefixTo(ByteArrayOutputStream out) {
+            if (prefix == null) return;
+            byte[] bytes = prefix.toByteArray();
+            out.write(bytes, 0, bytes.length);
+        }
+
+        private void maybeUpdateSequence(byte[] data) {
+            StartCodes.Sequence seq = StartCodes.sequenceHeader(data);
+            if (seq == null) return;
+            byte[] bytes = StartCodes.csdBytes(data);
+            // The unit runs to the next start code, so it can carry a
+            // varying amount of stuffing (0x80 / zero bytes) from one
+            // GOP to the next. That is not a format change: re-emitting
+            // the format for it restarted the vendor decoder every GOP
+            // and flashed green. Compare with the stuffing trimmed
+            // (the csd itself is kept as first seen, untrimmed).
+            if (!seq.equals(sequence)
+                    || !Arrays.equals(trimmed(bytes), trimmed(sequenceBytes))) {
+                sequence = seq;
+                if (bytes != null) sequenceBytes = bytes;
+                if (formatEmitted && pending != null) deferredFormat = seq;
+                else emitFormat(seq);
             }
         }
 
         @Override
         public void endOfInputReached() {
-            packetFinished();
+            packetFinished(true);
             flushPending();
         }
 
@@ -963,10 +1121,24 @@ final class AvsHardware {
             if (current == null) return;
             pending = null;
             pendingPictures = 0;
-            if (!formatEmitted) return; // No sequence header yet: size unknown, wait for a keyframe.
-            if (!pendingKeyframe && !seenKeyframe) return;
-            if (pendingKeyframe) seenKeyframe = true;
+            if (current.size() > MAX_PACKET_BYTES) {
+                seenKeyframe = false;
+                emitDeferredFormat();
+                return;
+            }
             byte[] sample = current.toByteArray();
+            if (!formatEmitted) {
+                // The sequence header may have been split across PES packets
+                // and only become parseable inside the assembled AU.
+                maybeUpdateSequence(sample);
+            }
+            if (!formatEmitted) return; // No sequence header yet: size unknown, wait for a keyframe.
+            if (output == null) return;
+            if (!pendingKeyframe && !seenKeyframe) {
+                emitDeferredFormat();
+                return;
+            }
+            if (pendingKeyframe) seenKeyframe = true;
             // A keyframe without its sequence header cannot start a vendor
             // decoder; the header may have ridden with an earlier (dropped)
             // picture, so put the latest one back.
@@ -991,27 +1163,33 @@ final class AvsHardware {
             track.sampleMetadata(timeUs,
                     pendingKeyframe ? C.BUFFER_FLAG_KEY_FRAME : 0,
                     sample.length, 0, null);
+            emitDeferredFormat();
+        }
+
+        private void emitDeferredFormat() {
+            StartCodes.Sequence deferred = deferredFormat;
+            if (deferred == null || output == null) return;
+            deferredFormat = null;
+            emitFormat(deferred);
         }
 
         /** bytes without trailing stuffing (0x00 / 0x80), for change detection only. */
-        private static List<Byte> trimmed(@Nullable byte[] bytes) {
-            List<Byte> out = new ArrayList<>();
-            if (bytes == null) return out;
+        private static byte[] trimmed(@Nullable byte[] bytes) {
+            if (bytes == null) return new byte[0];
             int end = bytes.length;
             while (end > 0 && (bytes[end - 1] == 0 || bytes[end - 1] == (byte) 0x80)) end--;
-            for (int i = 0; i < end; i++) out.add(bytes[i]);
-            return out;
+            return Arrays.copyOf(bytes, end);
         }
 
         private void emitFormat(StartCodes.Sequence seq) {
+            if (output == null) return;
             // Never re-emit an unchanged format: ExoPlayer reconfigures
             // (restarts) the decoder for it, a green flash on vendor AVS.
-            List<Byte> csd = trimmed(sequenceBytes);
-            if (seq.equals(emittedSequence) && csd.equals(emittedCsd)) return;
+            byte[] csd = trimmed(sequenceBytes);
+            if (seq.equals(emittedSequence) && Arrays.equals(csd, emittedCsd)) return;
             emittedSequence = seq;
             emittedCsd = csd;
             formatEmitted = true;
-            if (output == null) return;
             Format.Builder builder = new Format.Builder()
                     .setId(formatId)
                     .setLabel(kind.label)

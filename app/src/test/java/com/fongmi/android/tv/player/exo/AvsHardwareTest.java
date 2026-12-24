@@ -46,6 +46,10 @@ public class AvsHardwareTest {
         assertEquals(AvsHardware.Kind.AVS2,
                 AvsHardware.kindForPmt(0xD2, descriptor("AVSV")));
         assertNull(AvsHardware.kindForPmt(0x06, descriptor("HDMV")));
+        // Truncated / malformed descriptor lists must not crash or match.
+        assertNull(AvsHardware.kindForPmt(0x06, new byte[]{0x05, 4, 'A', 'V'}));
+        assertNull(AvsHardware.kindForPmt(0x06, new byte[]{0x05}));
+        assertNull(AvsHardware.kindForPmt(0x06, new byte[0]));
     }
 
     private static byte[] descriptor(String id) {
@@ -73,6 +77,12 @@ public class AvsHardwareTest {
                 List.of(new String[]{"OMX.vendor.avs2.decoder", "video/avs2"})));
         // Nothing registered.
         assertNull(AvsHardware.chooseMime(AvsHardware.Kind.AVS_PLUS, List.of()));
+        // A component named for one kind but registering only another
+        // kind's MIME type must not label this kind with that type.
+        assertNull(AvsHardware.chooseMime(AvsHardware.Kind.AVS_PLUS,
+                List.of(new String[]{"OMX.vendor.cavs.decoder", "video/avs2"})));
+        assertNull(AvsHardware.chooseMime(AvsHardware.Kind.AVS2,
+                List.of(new String[]{"OMX.vendor.avs2.decoder", "video/avs3"})));
     }
 
     @Test
@@ -210,6 +220,46 @@ public class AvsHardwareTest {
         reader.endOfInputReached();
 
         assertEquals("AVS+", track.format.label);
+        assertEquals(2, track.samples.size());
+    }
+
+    @Test
+    public void startCodeSplitAcrossPesPacketsStillSplitsPictures() {
+        AvsHardware.AvsElementaryReader reader =
+                new AvsHardware.AvsElementaryReader(AvsHardware.Kind.AVS2, "video/avs2");
+        FakeTrack track = reader(reader);
+        byte[] header = sequenceHeader(true, 1920, 1080);
+        packet(reader, 0, join(header, unit(0xB3, 16)));
+        // The inter picture's start code is split: 00 00 ends one PES,
+        // 01 B6 ... starts the next. The two pictures must not merge.
+        byte[] inter = unit(0xB6, 8);
+        packet(reader, 40_000, new byte[]{inter[0], inter[1]});
+        byte[] rest = new byte[inter.length - 2];
+        System.arraycopy(inter, 2, rest, 0, rest.length);
+        packet(reader, 40_000, rest);
+        reader.endOfInputReached();
+
+        assertEquals(2, track.samples.size());
+        assertEquals(40_000L, (long) track.times.get(1));
+    }
+
+    @Test
+    public void sequenceHeaderSplitAcrossPesPacketsStillEmitsFormat() {
+        AvsHardware.AvsElementaryReader reader =
+                new AvsHardware.AvsElementaryReader(AvsHardware.Kind.AVS2, "video/avs2");
+        FakeTrack track = reader(reader);
+        byte[] header = sequenceHeader(true, 1920, 1080);
+        byte[] first = new byte[7];
+        System.arraycopy(header, 0, first, 0, first.length);
+        byte[] rest = new byte[header.length - first.length];
+        System.arraycopy(header, first.length, rest, 0, rest.length);
+        packet(reader, 0, first);
+        packet(reader, 0, join(rest, unit(0xB3, 16)));
+        packet(reader, 40_000, unit(0xB6, 8));
+        reader.endOfInputReached();
+
+        assertEquals("AVS2", track.format.label);
+        assertEquals(1920, track.format.width);
         assertEquals(2, track.samples.size());
     }
 }

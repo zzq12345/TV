@@ -122,8 +122,11 @@ public final class ExoUtil {
         }
 
         void set(@C.TrackType int trackType, String name) {
-            if (trackType == C.TRACK_TYPE_AUDIO) audio = name;
-            else if (trackType == C.TRACK_TYPE_VIDEO) video = name;
+            // A null name (no preference recorded) must not reach the
+            // selector, which dereferences the preferred name per query.
+            String preferred = name == null ? "" : name;
+            if (trackType == C.TRACK_TYPE_AUDIO) audio = preferred;
+            else if (trackType == C.TRACK_TYPE_VIDEO) video = preferred;
         }
     }
 
@@ -199,7 +202,8 @@ public final class ExoUtil {
                 if (preferredDecoders == null) return infos;
                 String preferred = preferredDecoders.get(MimeTypes.isAudio(mimeType) ? C.TRACK_TYPE_AUDIO
                         : MimeTypes.isVideo(mimeType) ? C.TRACK_TYPE_VIDEO : C.TRACK_TYPE_UNKNOWN);
-                if (preferred.isEmpty() || infos.size() < 2 || infos.get(0).name.equals(preferred)) return infos;
+                if (preferred == null || preferred.isEmpty() || infos == null
+                        || infos.size() < 2 || infos.get(0).name.equals(preferred)) return infos;
                 List<MediaCodecInfo> reordered = new ArrayList<>(infos.size());
                 for (MediaCodecInfo info : infos) if (info.name.equals(preferred)) reordered.add(info);
                 if (reordered.isEmpty()) return infos;

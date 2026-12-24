@@ -4,6 +4,7 @@ import androidx.annotation.Nullable;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -23,6 +24,11 @@ final class DashManifestRepair {
 
     private static final Set<String> XML_ENTITIES = Set.of("amp", "lt", "gt", "quot", "apos");
     private static final Pattern ENCODING = Pattern.compile("encoding\\s*=\\s*[\"']([\\w.-]+)[\"']");
+    // Root element, optionally namespace-prefixed (<mpd:MPD ...>), with a
+    // name boundary so <MPDX> does not match.
+    private static final Pattern ROOT_START = Pattern.compile("<(?:[A-Za-z_][\\w.-]*:)?MPD(?=[\\s/>])");
+    private static final Pattern ROOT_END = Pattern.compile("</(?:[A-Za-z_][\\w.-]*:)?MPD\\s*>");
+    private static final Pattern ENTITY_DECL = Pattern.compile("<!ENTITY\\s+([A-Za-z_][\\w.-]*)\\s");
 
     private DashManifestRepair() {
     }
@@ -46,7 +52,11 @@ final class DashManifestRepair {
 
     private static int bomLength(byte[] bytes) {
         if (bytes.length >= 3 && bytes[0] == (byte) 0xEF && bytes[1] == (byte) 0xBB && bytes[2] == (byte) 0xBF) return 3;
-        if (bytes.length >= 2 && (bytes[0] == (byte) 0xFF || bytes[0] == (byte) 0xFE)) return 2;
+        // A lone 0xFF/0xFE first byte is junk, not a BOM: only the
+        // matched pair counts, otherwise two junk bytes would be
+        // prepended to the repaired manifest.
+        if (bytes.length >= 2 && ((bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xFE)
+                || (bytes[0] == (byte) 0xFE && bytes[1] == (byte) 0xFF))) return 2;
         return 0;
     }
 
@@ -57,11 +67,25 @@ final class DashManifestRepair {
         }
         if (bytes.length >= 2 && bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xFE) return StandardCharsets.UTF_16LE;
         if (bytes.length >= 2 && bytes[0] == (byte) 0xFE && bytes[1] == (byte) 0xFF) return StandardCharsets.UTF_16BE;
+        // UTF-16 without a BOM is recognised by the NUL pattern of the
+        // opening "<" (XML spec appendix F), exactly as the parser does.
+        // Without this a valid UTF-16 manifest was decoded as UTF-8,
+        // its NULs stripped and "&amp;" mangled to "&amp;amp;", then
+        // re-served as UTF-8 bytes still declaring encoding="UTF-16".
+        if (bytes.length >= 2 && bytes[0] == '<' && bytes[1] == 0) return StandardCharsets.UTF_16LE;
+        if (bytes.length >= 2 && bytes[0] == 0 && bytes[1] == '<') return StandardCharsets.UTF_16BE;
         String head = new String(bytes, 0, Math.min(bytes.length, 256), StandardCharsets.ISO_8859_1);
         Matcher matcher = ENCODING.matcher(head);
         if (matcher.find()) {
+            String declared = matcher.group(1);
+            // The bytes here are ASCII-compatible (no UTF-16 pattern
+            // above), so a UTF-16/32 declaration is a mislabel: trust
+            // the bytes, not the declaration, or the round trip garbles
+            // an otherwise readable manifest.
+            String upper = declared.toUpperCase(java.util.Locale.ROOT);
+            if (upper.startsWith("UTF-16") || upper.startsWith("UTF-32")) return StandardCharsets.UTF_8;
             try {
-                return Charset.forName(matcher.group(1));
+                return Charset.forName(declared);
             } catch (RuntimeException ignored) {
                 // Unknown declared encoding: fall through to UTF-8.
             }
@@ -72,14 +96,40 @@ final class DashManifestRepair {
     static String repair(String xml) {
         String text = xml.startsWith("\uFEFF") ? xml.substring(1) : xml;
         // Junk a PHP/proxy layer printed before the manifest, or after it.
-        int mpd = text.indexOf("<MPD");
-        if (mpd > 0) {
-            int declaration = text.lastIndexOf("<?xml", mpd);
-            int start = declaration >= 0 ? declaration : mpd;
+        // The prolog start is the earliest of the XML declaration, a
+        // DOCTYPE (its internal entities must survive, see below) and
+        // the root element; only non-blank junk before that is dropped,
+        // so a valid prolog is never stripped.
+        Matcher root = ROOT_START.matcher(text);
+        if (root.find() && root.start() > 0) {
+            int start = root.start();
+            int declaration = text.lastIndexOf("<?xml", root.start());
+            if (declaration >= 0) start = Math.min(start, declaration);
+            int doctype = text.lastIndexOf("<!DOCTYPE", root.start());
+            if (doctype >= 0) start = Math.min(start, doctype);
             if (!text.substring(0, start).isBlank()) text = text.substring(start);
         }
-        int end = text.lastIndexOf("</MPD>");
-        if (end >= 0 && !text.substring(end + 6).isBlank()) text = text.substring(0, end + 6);
+        Matcher rootEnd = ROOT_END.matcher(text);
+        int end = -1;
+        int endLength = 0;
+        while (rootEnd.find()) {
+            end = rootEnd.start();
+            endLength = rootEnd.end() - rootEnd.start();
+        }
+        if (end >= 0 && !text.substring(end + endLength).isBlank()) {
+            // Trailing comments/PIs are valid XML misc and are kept;
+            // only junk that is not markup is dropped.
+            String tail = text.substring(end + endLength).trim();
+            if (!tail.startsWith("<!--") && !tail.startsWith("<?")) {
+                text = text.substring(0, end + endLength);
+            }
+        }
+        // Entities the manifest itself defines in a DOCTYPE internal
+        // subset are valid references, not faults: pass them through
+        // instead of escaping them into literal text.
+        Set<String> definedEntities = new HashSet<>();
+        Matcher entity = ENTITY_DECL.matcher(text);
+        while (entity.find()) definedEntities.add(entity.group(1));
 
         StringBuilder out = new StringBuilder(text.length() + 64);
         int i = 0;
@@ -95,12 +145,15 @@ final class DashManifestRepair {
                 i = copyDeclaration(text, i, out);
             } else if (c == '<' && i + 1 < text.length()
                     && (Character.isLetter(text.charAt(i + 1)) || text.charAt(i + 1) == '_' || text.charAt(i + 1) == '/')) {
-                i = copyTag(text, i, out);
+                i = copyTag(text, i, out, definedEntities);
             } else if (c == '<') {
                 out.append("&lt;"); // a stray "<" in a title or URL
                 i++;
+            } else if (text.startsWith("]]>", i)) {
+                out.append("]]&gt;");
+                i += 3;
             } else if (c == '&') {
-                i = copyAmpersand(text, i, out);
+                i = copyAmpersand(text, i, out, definedEntities);
             } else if (isXmlChar(c)) {
                 out.append(c);
                 i++;
@@ -121,9 +174,14 @@ final class DashManifestRepair {
     /** {@code <!DOCTYPE …>} (an internal subset in {@code […]} may itself contain {@code >}). */
     private static int copyDeclaration(String text, int start, StringBuilder out) {
         int brackets = 0;
+        char quote = 0;
         for (int i = start; i < text.length(); i++) {
             char c = text.charAt(i);
-            if (c == '[') brackets++;
+            if (quote != 0) {
+                if (c == quote) quote = 0;
+            } else if (c == '"' || c == '\'') {
+                quote = c;
+            } else if (c == '[') brackets++;
             else if (c == ']' && brackets > 0) brackets--;
             else if (c == '>' && brackets == 0) {
                 out.append(text, start, i + 1);
@@ -135,7 +193,7 @@ final class DashManifestRepair {
     }
 
     /** One tag, repairing {@code &} and stray {@code <} inside quoted attribute values (segment URLs live there). */
-    private static int copyTag(String text, int start, StringBuilder out) {
+    private static int copyTag(String text, int start, StringBuilder out, Set<String> definedEntities) {
         char quote = 0;
         for (int i = start; i < text.length(); i++) {
             char c = text.charAt(i);
@@ -143,7 +201,7 @@ final class DashManifestRepair {
                 quote = 0;
                 out.append(c);
             } else if (quote != 0 && c == '&') {
-                i = copyAmpersand(text, i, out) - 1;
+                i = copyAmpersand(text, i, out, definedEntities) - 1;
             } else if (quote != 0 && c == '<') {
                 out.append("&lt;");
             } else if (quote == 0 && (c == '"' || c == '\'')) {
@@ -167,11 +225,25 @@ final class DashManifestRepair {
      * as {@code &}. HTML entities XML doesn't know ({@code &nbsp;})
      * become their character; unknown names stay literal.
      */
-    private static int copyAmpersand(String text, int start, StringBuilder out) {
-        int semi = text.indexOf(';', start);
-        if (semi >= start + 2 && semi <= start + 12) {
+    private static int copyAmpersand(String text, int start, StringBuilder out, Set<String> definedEntities) {
+        // Scan the reference name itself rather than searching for the
+        // next ';' in a fixed window: a valid reference may be long
+        // (&#0000000038;, &CounterClockwiseContourIntegral;) and entity
+        // names may contain '-', '.' and '_'. A bare '&' in a URL query
+        // stops at '=' (or another non-name character) and is escaped.
+        int semi = start + 1;
+        while (semi < text.length() && semi <= start + 40) {
+            char c = text.charAt(semi);
+            if (c == ';') break;
+            if (!Character.isLetterOrDigit(c) && c != '#' && c != '-' && c != '.' && c != '_') {
+                semi = -1;
+                break;
+            }
+            semi++;
+        }
+        if (semi >= start + 2 && semi < text.length() && text.charAt(semi) == ';') {
             String name = text.substring(start + 1, semi);
-            if (XML_ENTITIES.contains(name)) {
+            if (XML_ENTITIES.contains(name) || definedEntities.contains(name)) {
                 out.append(text, start, semi + 1);
                 return semi + 1;
             }
@@ -181,8 +253,7 @@ final class DashManifestRepair {
             if (name.startsWith("#")) {
                 return copyNumeric(parseIntOrNull(name.substring(1), 10), text, start, semi, out);
             }
-            if (!name.isEmpty() && Character.isLetter(name.charAt(0))
-                    && name.chars().allMatch(Character::isLetterOrDigit)) {
+            if (!name.isEmpty() && (Character.isLetter(name.charAt(0)) || name.charAt(0) == '_')) {
                 Integer code = HTML_ENTITIES.get(name);
                 if (code != null) out.append("&#").append(code).append(';');
                 else out.append("&amp;").append(name).append(';');
@@ -209,7 +280,8 @@ final class DashManifestRepair {
     }
 
     private static boolean isXmlChar(char c) {
-        return c == '\t' || c == '\n' || c == '\r' || c >= 0x20;
+        // U+FFFE/U+FFFF are not XML characters either.
+        return c == '\t' || c == '\n' || c == '\r' || (c >= 0x20 && c != '\uFFFE' && c != '\uFFFF');
     }
 
     private static boolean isXmlCodePoint(int code) {
