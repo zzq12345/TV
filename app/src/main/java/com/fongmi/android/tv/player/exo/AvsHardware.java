@@ -35,6 +35,7 @@ import androidx.media3.extractor.ts.TsPayloadReader;
 
 import java.io.ByteArrayOutputStream;
 import java.io.EOFException;
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -478,7 +479,7 @@ final class AvsHardware {
         public HlsMediaChunkExtractor createExtractor(
                 Uri uri, Format format, @Nullable List<Format> muxedCaptionFormats,
                 TimestampAdjuster timestampAdjuster, Map<String, List<String>> responseHeaders,
-                ExtractorInput sniffingExtractorInput, PlayerId playerId) {
+                ExtractorInput sniffingExtractorInput, PlayerId playerId) throws IOException {
             TsExtractor extractor = createTsExtractor(format, muxedCaptionFormats, timestampAdjuster);
             boolean isTs;
             try {
@@ -573,7 +574,7 @@ final class AvsHardware {
         }
 
         @Override
-        public boolean read(ExtractorInput extractorInput) {
+        public boolean read(ExtractorInput extractorInput) throws IOException {
             return extractor.read(extractorInput, positionHolder) == Extractor.RESULT_CONTINUE;
         }
 
