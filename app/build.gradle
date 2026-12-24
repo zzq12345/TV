@@ -156,6 +156,7 @@ dependencies {
     implementation libs.jsoup
     // tar.bz2 extraction for the on-device sherpa-onnx ASR model download.
     implementation libs.commons.compress
+    implementation libs.jspecify
     implementation libs.nanohttpd
     implementation libs.permissionx
     implementation libs.protobuf.javalite

@@ -3,8 +3,6 @@ package androidx.media3.exoplayer.text;
 import androidx.annotation.Nullable;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.TrackSelectionOverride;
-import androidx.media3.common.util.Consumer;
-import androidx.media3.common.util.NullableType;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -28,7 +26,7 @@ public final class SideloadedSubtitleRequests<T> {
     /** Starts an addition; returns false if it was rejected outright. */
     public interface Adder {
         boolean add(MediaItem.SubtitleConfiguration subtitle, boolean select,
-                    Consumer<@NullableType TrackSelectionOverride> onCompleted);
+                    java.util.function.Consumer<@org.jspecify.annotations.Nullable TrackSelectionOverride> onCompleted);
     }
 
     /** Receives the outcome of an addition. */
