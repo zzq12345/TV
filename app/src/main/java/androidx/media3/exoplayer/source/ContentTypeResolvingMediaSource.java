@@ -169,6 +169,7 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             if (resolvedMimeType == null) {
                 resolvedMimeType = probeOffMainThread(mediaItem, uri, cacheKey);
                 if (resolvedMimeType != null) {
+                    if (RESOLVED_MIME_TYPES.size() > 512) RESOLVED_MIME_TYPES.clear();
                     RESOLVED_MIME_TYPES.put(cacheKey, resolvedMimeType);
                     PROBE_FAILED_AT.remove(cacheKey);
                 }
@@ -247,7 +248,7 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             // Explicit format markers in the query, any host: live
             // gateways often expose extension-less URLs like
             // /live?id=..&format=hls or ?manifest_type=dash.
-            for (String parameter : new String[]{"manifest_type", "format", "type"}) {
+            for (String parameter : new String[]{"manifest_type", "format"}) {
                 String marker = uri.getQueryParameter(parameter);
                 if (marker == null) continue;
                 switch (marker.trim().toLowerCase(Locale.ROOT)) {
@@ -265,7 +266,10 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             // Extension only present in the query (signed/tokenised
             // live URLs such as /play?url=..index.m3u8&token=..).
             String query = uri.getEncodedQuery();
-            if (query != null) {
+            if (query != null && !hasKnownMediaExtension(path)) {
+                // A signed progressive URL whose query merely mentions
+                // a playlist name (redirect/token parameters) must not
+                // be relabelled HLS/DASH over its own extension.
                 String lowerQuery = query.toLowerCase(Locale.ROOT);
                 if (lowerQuery.contains(".m3u8")) return MimeTypes.APPLICATION_M3U8;
                 if (lowerQuery.contains(".mpd")) return MimeTypes.APPLICATION_MPD;
@@ -287,9 +291,32 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
         }
 
         static boolean isLoopback(Uri uri) {
+            // Keep in sync with AdblockDataSource.isLoopbackHost:
+            // "127." alone is not loopback ("127.example.com" is a
+            // remote host and must be probed/filtered like any other).
             String host = uri.getHost();
-            return host != null && (host.equals("127.0.0.1") || host.equalsIgnoreCase("localhost")
-                    || host.equals("::1") || host.equals("[::1]") || host.startsWith("127."));
+            if (host == null) return false;
+            if (host.equalsIgnoreCase("localhost") || host.equals("::1") || host.equals("[::1]")) return true;
+            String[] parts = host.split("\\.", -1);
+            if (parts.length != 4 || !parts[0].equals("127")) return false;
+            for (String part : parts) {
+                if (part.isEmpty() || part.length() > 3) return false;
+                for (int i = 0; i < part.length(); i++) {
+                    if (!Character.isDigit(part.charAt(i))) return false;
+                }
+                if (Integer.parseInt(part) > 255) return false;
+            }
+            return true;
+        }
+
+        private static boolean hasKnownMediaExtension(@Nullable String path) {
+            if (path == null) return false;
+            String lower = path.toLowerCase(Locale.ROOT);
+            for (String extension : new String[]{".mp4", ".m4v", ".mkv", ".webm", ".ts", ".flv",
+                    ".mov", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".wav"}) {
+                if (lower.endsWith(extension)) return true;
+            }
+            return false;
         }
 
         @Nullable
@@ -326,28 +353,33 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             }
             if (Looper.myLooper() != Looper.getMainLooper()) {
                 String result = probe(mediaItem, uri);
-                if (result == null) PROBE_FAILED_AT.put(cacheKey, System.currentTimeMillis());
+                if (result == null) rememberProbeFailure(cacheKey);
                 return result;
             }
             Future<String> future = PROBE_EXECUTOR.submit(() -> probe(mediaItem, uri));
             try {
                 String result = future.get(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                if (result == null) PROBE_FAILED_AT.put(cacheKey, System.currentTimeMillis());
+                if (result == null) rememberProbeFailure(cacheKey);
                 return result;
             } catch (TimeoutException e) {
                 // The probe thread keeps its own data source and closes
                 // it there; interrupting only abandons the wait.
                 future.cancel(true);
-                PROBE_FAILED_AT.put(cacheKey, System.currentTimeMillis());
+                rememberProbeFailure(cacheKey);
                 return null;
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 future.cancel(true);
                 return null;
             } catch (ExecutionException e) {
-                PROBE_FAILED_AT.put(cacheKey, System.currentTimeMillis());
+                rememberProbeFailure(cacheKey);
                 return null;
             }
+        }
+
+        private static void rememberProbeFailure(String cacheKey) {
+            if (PROBE_FAILED_AT.size() > 512) PROBE_FAILED_AT.clear();
+            PROBE_FAILED_AT.put(cacheKey, System.currentTimeMillis());
         }
 
         @Nullable
@@ -455,7 +487,11 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             if (trimmed.startsWith("#EXTM3U") || trimmed.startsWith("#EXT-X-")) {
                 return MimeTypes.APPLICATION_M3U8;
             }
-            if (trimmed.contains("<MPD")) return MimeTypes.APPLICATION_MPD;
+            if (trimmed.contains("<MPD ") || trimmed.contains("<MPD>") || trimmed.contains("<MPD\n")
+                    || trimmed.contains("<MPD\r") || trimmed.contains("<MPD\t") || trimmed.contains("<MPD/")
+                    || java.util.regex.Pattern.compile("<[A-Za-z_][\\w.-]*:MPD[\\s/>]").matcher(trimmed).find()) {
+                return MimeTypes.APPLICATION_MPD;
+            }
             if (length >= 8 && buffer[4] == 'f' && buffer[5] == 't'
                     && buffer[6] == 'y' && buffer[7] == 'p') {
                 return MimeTypes.VIDEO_MP4;
