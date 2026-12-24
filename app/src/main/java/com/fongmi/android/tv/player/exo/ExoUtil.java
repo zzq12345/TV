@@ -145,7 +145,7 @@ public final class ExoUtil {
             this.secondaryTextOutput = secondaryTextOutput;
             this.libassPlaybackSession = libassPlaybackSession;
             if (decoderManager != null) setDecoderManager(decoderManager);
-            if (preferredDecoders != null) setPreferredDecoderSelector(decoderManager, preferredDecoders);
+            setPreferredDecoderSelector(decoderManager, preferredDecoders);
             setEnableDecoderFallback(true);
             setEnableSurfaceControlFrameRetention(true);
             // Degraded: extension renderers OFF (upstream turns them
@@ -182,11 +182,21 @@ public final class ExoUtil {
          * with this stream (or not in the secure/tunneling list
          * being queried) the order is left unchanged -- the
          * preference never makes an incompatible codec selectable.
+         *
+         * <p>AVS+ / AVS2 / AVS3 MIME types additionally get hardware
+         * decoders ordered first (AvsHardware.hardwareFirst): AVS is
+         * hardware-only here, and a software AVS codec must never
+         * shadow the box chip. Installed even without a
+         * PreferredDecoders (preload factory) so the AVS ordering
+         * always applies; with neither preference nor AVS mime the
+         * base order is returned unchanged.
          */
-        private void setPreferredDecoderSelector(@Nullable DecoderManager decoderManager, PreferredDecoders preferredDecoders) {
+        private void setPreferredDecoderSelector(@Nullable DecoderManager decoderManager, @Nullable PreferredDecoders preferredDecoders) {
             MediaCodecSelector base = decoderManager != null ? decoderManager.createMediaCodecSelector() : MediaCodecSelector.DEFAULT;
             setMediaCodecSelector((mimeType, requiresSecureDecoder, requiresTunnelingDecoder) -> {
                 List<MediaCodecInfo> infos = base.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder);
+                infos = AvsHardware.hardwareFirst(mimeType, infos);
+                if (preferredDecoders == null) return infos;
                 String preferred = preferredDecoders.get(MimeTypes.isAudio(mimeType) ? C.TRACK_TYPE_AUDIO
                         : MimeTypes.isVideo(mimeType) ? C.TRACK_TYPE_VIDEO : C.TRACK_TYPE_UNKNOWN);
                 if (preferred.isEmpty() || infos.size() < 2 || infos.get(0).name.equals(preferred)) return infos;

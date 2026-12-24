@@ -30,6 +30,7 @@ import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider;
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm;
 import androidx.media3.exoplayer.drm.LocalMediaDrmCallback;
+import androidx.media3.exoplayer.hls.HlsMediaSource;
 import androidx.media3.exoplayer.libass.LibassPlaybackSession;
 import androidx.media3.exoplayer.source.ConcatenatingMediaSource2;
 import androidx.media3.exoplayer.source.ContentTypeResolvingMediaSource;
@@ -339,8 +340,24 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
                 .setDrmSessionManagerProvider(new ClearKeyAwareDrmSessionManagerProvider(drmProvider))
                 .setSubtitleParserFactory(subtitleParserFactory);
         dashFactory.setLoadErrorHandlingPolicy(sabr ? SABR_LOAD_POLICY : loadErrorHandlingPolicy);
+        // AVS+ / AVS2 / AVS3 hardware decoding: Media3's TS reader drops
+        // the AVS stream types, so HLS items route to an HlsMediaSource
+        // factory whose TS extractor recognises them and labels the track
+        // with the box hardware decoder's MIME type (AvsHardware). Public
+        // DefaultMediaSourceFactory has no HLS extractor-factory setter,
+        // hence the explicit routing, mirroring the DASH repair above.
+        // Subtitle parsing during extraction defaults on in
+        // DefaultMediaSourceFactory, so it is set on here too; chunkless
+        // preparation matches its HLS setup.
+        HlsMediaSource.Factory hlsFactory = new HlsMediaSource.Factory(dataSourceFactory)
+                .setExtractorFactory(new AvsHardware.HlsExtractorFactoryWrapper())
+                .setDrmSessionManagerProvider(new ClearKeyAwareDrmSessionManagerProvider(drmProvider))
+                .setSubtitleParserFactory(subtitleParserFactory)
+                .experimentalParseSubtitlesDuringExtraction(true)
+                .setAllowChunklessPreparation(true);
+        hlsFactory.setLoadErrorHandlingPolicy(sabr ? SABR_LOAD_POLICY : loadErrorHandlingPolicy);
         return new ContentTypeResolvingMediaSource.Factory(
-                new DashAwareMediaSourceFactory(factory, dashFactory), dataSourceFactory);
+                new DashAwareMediaSourceFactory(factory, dashFactory, hlsFactory), dataSourceFactory);
     }
 
     public static MediaSource.Factory createAudioClipSourceFactory(DataSource.Factory dataSource) {
@@ -351,30 +368,47 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
                 .setDrmSessionManagerProvider(new ClearKeyAwareDrmSessionManagerProvider(null)), dataSource);
     }
 
-    private static DefaultExtractorsFactory createDefaultExtractorsFactory() {
+    private static ExtractorsFactory createDefaultExtractorsFactory() {
         // Degraded: public DefaultExtractorsFactory/MatroskaExtractor have
         // no setMatroskaExtractorFlagsForHttpSources /
         // FLAG_DEFER_SEEK_FOR_CUES, so HTTP Matroska sources seek for
         // cues eagerly (an extra range request) instead of deferring.
-        return new DefaultExtractorsFactory();
+        // Wrapped so progressive MPEG-TS recognises AVS+ / AVS2 / AVS3
+        // and routes it to the box hardware decoder (AvsHardware); every
+        // other container extractor passes through unchanged.
+        return new AvsHardware.ExtractorsFactoryWrapper(new DefaultExtractorsFactory());
     }
 
     /**
      * Routes items the content-type resolver labelled DASH to the
-     * factory whose data source repairs malformed MPDs; everything
-     * else delegates unchanged. The resolver normalises every DASH
-     * signal (.mpd path, format markers, probed {@code <MPD}) to
-     * {@link MimeTypes#APPLICATION_MPD} before delegating, so the mime
-     * check is the whole routing rule.
+     * factory whose data source repairs malformed MPDs, and items it
+     * labelled HLS to the factory whose TS extractor recognises
+     * AVS+ / AVS2 / AVS3 for the box hardware decoder; everything else
+     * delegates unchanged. The resolver normalises every DASH/HLS
+     * signal (.mpd/.m3u8 path, format markers, probed manifest) to
+     * {@link MimeTypes#APPLICATION_MPD} / {@link MimeTypes#APPLICATION_M3U8}
+     * before delegating, so the mime check is the whole routing rule.
+     *
+     * <p>HLS items carrying sideloaded subtitles, a clipping
+     * configuration or an ads configuration stay on the default
+     * factory: DefaultMediaSourceFactory merges/wraps those around the
+     * HLS source, and the raw HlsMediaSource factory does not, so
+     * routing them would silently drop external subtitles. The cost
+     * is that an AVS HLS stream with external subtitles keeps the old
+     * behaviour (no AVS track); plain AVS live/VOD HLS gets hardware
+     * decoding.
      */
     private static final class DashAwareMediaSourceFactory implements MediaSource.Factory {
 
         private final MediaSource.Factory delegate;
         private final MediaSource.Factory dashDelegate;
+        private final MediaSource.Factory hlsDelegate;
 
-        DashAwareMediaSourceFactory(MediaSource.Factory delegate, MediaSource.Factory dashDelegate) {
+        DashAwareMediaSourceFactory(MediaSource.Factory delegate, MediaSource.Factory dashDelegate,
+                                    MediaSource.Factory hlsDelegate) {
             this.delegate = delegate;
             this.dashDelegate = dashDelegate;
+            this.hlsDelegate = hlsDelegate;
         }
 
         @NonNull
@@ -383,6 +417,7 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
             DrmSessionManagerProvider clearKeyAware = new ClearKeyAwareDrmSessionManagerProvider(provider);
             delegate.setDrmSessionManagerProvider(clearKeyAware);
             dashDelegate.setDrmSessionManagerProvider(clearKeyAware);
+            hlsDelegate.setDrmSessionManagerProvider(clearKeyAware);
             return this;
         }
 
@@ -391,6 +426,7 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
         public MediaSource.Factory setLoadErrorHandlingPolicy(@NonNull LoadErrorHandlingPolicy policy) {
             delegate.setLoadErrorHandlingPolicy(policy);
             dashDelegate.setLoadErrorHandlingPolicy(policy);
+            hlsDelegate.setLoadErrorHandlingPolicy(policy);
             return this;
         }
 
@@ -403,9 +439,25 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
         @NonNull
         @Override
         public MediaSource createMediaSource(@NonNull MediaItem mediaItem) {
-            boolean dash = mediaItem.localConfiguration != null
-                    && MimeTypes.APPLICATION_MPD.equals(mediaItem.localConfiguration.mimeType);
-            return (dash ? dashDelegate : delegate).createMediaSource(mediaItem);
+            if (mediaItem.localConfiguration == null) return delegate.createMediaSource(mediaItem);
+            String mimeType = mediaItem.localConfiguration.mimeType;
+            if (MimeTypes.APPLICATION_MPD.equals(mimeType)) {
+                return dashDelegate.createMediaSource(mediaItem);
+            }
+            if (MimeTypes.APPLICATION_M3U8.equals(mimeType) && canRouteHls(mediaItem)) {
+                return hlsDelegate.createMediaSource(mediaItem);
+            }
+            return delegate.createMediaSource(mediaItem);
+        }
+
+        private static boolean canRouteHls(MediaItem mediaItem) {
+            if (!mediaItem.localConfiguration.subtitleConfigurations.isEmpty()) return false;
+            if (mediaItem.localConfiguration.adsConfiguration != null) return false;
+            MediaItem.ClippingConfiguration clipping = mediaItem.clippingConfiguration;
+            return clipping.startPositionMs == 0
+                    && clipping.endPositionMs == C.TIME_END_OF_SOURCE
+                    && !clipping.relativeToDefaultPosition
+                    && clipping.startsAtKeyFrame;
         }
     }
 
