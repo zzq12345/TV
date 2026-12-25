@@ -54,6 +54,7 @@ android {
     signingConfigs {
         release {
             storeFile file(localProps['storeFile'])
+            if (localProps['storeType']) storeType localProps['storeType']
             keyAlias localProps['keyAlias']
             keyPassword localProps['storePassword']
             storePassword localProps['storePassword']
