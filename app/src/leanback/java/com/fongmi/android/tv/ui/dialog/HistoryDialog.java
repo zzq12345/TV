@@ -3,6 +3,7 @@ package com.fongmi.android.tv.ui.dialog;
 import androidx.fragment.app.FragmentActivity;
 import androidx.viewbinding.ViewBinding;
 
+import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.bean.Config;
 import com.fongmi.android.tv.databinding.DialogHistoryBinding;
 import com.fongmi.android.tv.impl.ConfigListener;
@@ -79,6 +80,13 @@ public class HistoryDialog extends BaseAlertDialog implements ConfigAdapter.OnCl
     public void onStart() {
         super.onStart();
         if (adapter.getItemCount() == 0) dismiss();
-        else setWidth(0.4f);
+        else {
+            setWidth(0.4f);
+            // Open on the first title row, never on a delete icon.
+            binding.recycler.post(() -> {
+                androidx.recyclerview.widget.RecyclerView.ViewHolder holder = binding.recycler.findViewHolderForAdapterPosition(0);
+                if (holder != null) holder.itemView.findViewById(R.id.text).requestFocus();
+            });
+        }
     }
 }
