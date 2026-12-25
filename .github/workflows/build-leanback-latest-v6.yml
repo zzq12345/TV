@@ -125,16 +125,21 @@ jobs:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
         run: |
-          # Public fork: never use a known default password and never
-          # upload the keystore as an artifact (anyone could download it).
-          # Without KEYSTORE_BASE64/STORE_PASSWORD secrets, each run signs
-          # with a fresh throwaway key, so updating requires backup +
-          # uninstall + reinstall. Set those two secrets for a stable
-          # signature across builds.
-          PASS="${STORE_PASSWORD:-$(openssl rand -hex 16)}"
+          # Fixed signing so new builds overwrite-install over old ones.
+          # Priority: repo secrets (private) > signing/release.keystore.b64
+          # in this repo (personal use; anyone with repo access can sign
+          # with the same key, so only install APKs from your own Actions
+          # runs) > fresh throwaway key (backup + uninstall + reinstall).
+          STORE_TYPE=""
           if [ -n "$KEYSTORE_BASE64" ]; then
+            PASS="${STORE_PASSWORD:-$(openssl rand -hex 16)}"
             echo "$KEYSTORE_BASE64" | base64 -d > custom-release.keystore
+          elif [ -f signing/release.keystore.b64 ]; then
+            PASS="fongmi-custom-fixed"
+            STORE_TYPE="PKCS12"
+            base64 -d signing/release.keystore.b64 > custom-release.keystore
           elif [ ! -f custom-release.keystore ]; then
+            PASS="${STORE_PASSWORD:-$(openssl rand -hex 16)}"
             keytool -genkeypair -v \
               -keystore custom-release.keystore \
               -alias custom \
@@ -142,13 +147,15 @@ jobs:
               -storepass "$PASS" -keypass "$PASS" \
               -dname "CN=Custom, OU=Custom, O=Custom, L=Taipei, ST=Taipei, C=TW"
           fi
-          cat > local.properties <<EOF
-          sdk.dir=$ANDROID_SDK_ROOT
-          storeFile=../custom-release.keystore
-          keyAlias=custom
-          storePassword=$PASS
-          keyPassword=$PASS
-          EOF
+          {
+            echo "sdk.dir=$ANDROID_SDK_ROOT"
+            echo "storeFile=../custom-release.keystore"
+            if [ -n "$STORE_TYPE" ]; then echo "storeType=$STORE_TYPE"; fi
+            echo "keyAlias=custom"
+            echo "storePassword=$PASS"
+            echo "keyPassword=$PASS"
+          } > local.properties
+          keytool -list -keystore custom-release.keystore -storepass "$PASS" ${STORE_TYPE:+-storetype "$STORE_TYPE"} | grep -iE "custom|SHA256" || true
           ls -lh custom-release.keystore local.properties
 
       - name: Build leanback release APK
