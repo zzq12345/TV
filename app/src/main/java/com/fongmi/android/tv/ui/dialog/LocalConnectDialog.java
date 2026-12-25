@@ -9,12 +9,17 @@ import androidx.viewbinding.ViewBinding;
 
 import com.fongmi.android.tv.R;
 import com.fongmi.android.tv.databinding.DialogPhoneConnectBinding;
+import com.fongmi.android.tv.event.ServerEvent;
 import com.fongmi.android.tv.server.Server;
 import com.fongmi.android.tv.utils.Notify;
 import com.fongmi.android.tv.utils.PermissionUtil;
 import com.fongmi.android.tv.utils.QRCode;
 import com.fongmi.android.tv.utils.ResUtil;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+
+import org.greenrobot.eventbus.EventBus;
+import org.greenrobot.eventbus.Subscribe;
+import org.greenrobot.eventbus.ThreadMode;
 
 public class LocalConnectDialog extends BaseAlertDialog {
 
@@ -56,10 +61,28 @@ public class LocalConnectDialog extends BaseAlertDialog {
         binding.getRoot().setImageBitmap(QRCode.getWhiteBitmap(url, QRCode.DEFAULT_SIZE, 4));
     }
 
+    @Subscribe(threadMode = ThreadMode.MAIN)
+    public void onServerEvent(ServerEvent event) {
+        String tab = getArguments() == null ? null : getArguments().getString("tab");
+        boolean match = switch (event.type()) {
+            case PUSH -> "push".equals(tab);
+            case SEARCH -> "search".equals(tab);
+            case SETTING -> "settings".equals(tab);
+        };
+        if (match && isAdded()) dismissAllowingStateLoss();
+    }
+
     @Override
     public void onStart() {
         super.onStart();
         int size = ResUtil.dp2px(QRCode.DEFAULT_SIZE);
         requireDialog().getWindow().setLayout(size, size);
+        if (!EventBus.getDefault().isRegistered(this)) EventBus.getDefault().register(this);
+    }
+
+    @Override
+    public void onStop() {
+        super.onStop();
+        EventBus.getDefault().unregister(this);
     }
 }
