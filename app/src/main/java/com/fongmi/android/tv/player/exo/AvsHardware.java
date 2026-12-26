@@ -357,7 +357,23 @@ final class AvsHardware {
     static List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> hardwareFirst(
             @Nullable String mimeType,
             List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> infos) {
-        if (!isAvsMime(mimeType) || infos == null || infos.size() < 2) return infos;
+        if (!isAvsMime(mimeType) || infos == null) return infos;
+        if (mimeType.toLowerCase(Locale.ROOT).contains("avs2")) {
+            List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> safe = new ArrayList<>();
+            for (androidx.media3.exoplayer.mediacodec.MediaCodecInfo info : infos) {
+                String name = info.name.toLowerCase(Locale.ROOT);
+                // TCL/MStar OMX.MS.AVS2.Decoder crashes mediaserver in
+                // MS_MFC_AVSDec_Init (owner capture 2026-12-26); never open
+                // it. System-player route is not in this engine.
+                if (name.startsWith("omx.ms.") || name.startsWith("c2.ms.")) {
+                    Log.w(TAG, "AVS2: MStar decoder " + info.name + " skipped (HAL crashes mediaserver)");
+                    continue;
+                }
+                safe.add(info);
+            }
+            infos = safe;
+        }
+        if (infos.size() < 2) return infos;
         List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> reordered =
                 new ArrayList<>(infos.size());
         for (androidx.media3.exoplayer.mediacodec.MediaCodecInfo info : infos) {
@@ -732,6 +748,11 @@ final class AvsHardware {
          */
         @Nullable
         static Sequence sequenceHeader(byte[] data) {
+            return sequenceHeader(data, Kind.AVS_PLUS);
+        }
+
+        @Nullable
+        static Sequence sequenceHeader(byte[] data, Kind kind) {
             int at = -1;
             for (int[] unit : scan(data)) {
                 if (unit[1] == SEQUENCE_HEADER) {
@@ -741,19 +762,26 @@ final class AvsHardware {
             }
             if (at < 0) return null;
             int start = at + 4;
-            if (start + 8 > data.length) return null;
+            if (start + (kind == Kind.AVS3 ? 9 : 8) > data.length) return null;
             BitReader bits = new BitReader(data, start);
             int profile = bits.read(8);
             int level = bits.read(8);
             boolean progressive = bits.read(1) != 0;
+            // AVS2/AVS3 head layout differs from AVS+: parsing them as AVS+
+            // gave nonsense sizes (3840x2160 sample -> width 10307).
+            boolean fieldCoded = kind != Kind.AVS_PLUS && bits.read(1) != 0;
+            if (kind == Kind.AVS3) bits.read(3); // library_picture_enable + reserved
             int width = bits.read(14);
+            if (kind == Kind.AVS3) bits.read(1); // reserved
             int height = bits.read(14);
             if (width <= 0 || height <= 0) return null;
             bits.read(2); // chroma_format
             bits.read(3); // sample_precision
+            if (kind != Kind.AVS_PLUS && profile == 0x22) bits.read(3); // encoding_precision
+            if (kind == Kind.AVS3) bits.read(1); // reserved
             bits.read(4); // aspect_ratio
             float frameRate = FRAME_RATES[bits.read(4)];
-            return new Sequence(profile, level, width, height, frameRate, progressive);
+            return new Sequence(profile, level, width, height, frameRate, progressive && !fieldCoded);
         }
 
         private static final class BitReader {
@@ -1087,7 +1115,7 @@ final class AvsHardware {
         }
 
         private void maybeUpdateSequence(byte[] data) {
-            StartCodes.Sequence seq = StartCodes.sequenceHeader(data);
+            StartCodes.Sequence seq = StartCodes.sequenceHeader(data, kind);
             if (seq == null) return;
             byte[] bytes = StartCodes.csdBytes(data);
             // The unit runs to the next start code, so it can carry a
@@ -1196,7 +1224,8 @@ final class AvsHardware {
                     .setContainerMimeType(MimeTypes.VIDEO_MP2T)
                     .setSampleMimeType(mimeType)
                     .setWidth(seq.width)
-                    .setHeight(seq.height);
+                    .setHeight(seq.height)
+                    .setMaxInputSize(Math.max(1, seq.width * seq.height / 2));
             if (seq.frameRate > 0) builder.setFrameRate(seq.frameRate);
             // csd-0: several vendor AVS decoders initialise only from
             // codec-specific data and ignore an in-band sequence header.

@@ -95,6 +95,27 @@ public class AvsHardwareTest {
         assertEquals(25f, seq.frameRate, 0.01f);
     }
 
+    @Test
+    public void avs2SequenceHeaderParsesMain10Size() {
+        // AVS2: profile 0x22, level, progressive, field_coded(0), w/h,
+        // chroma, sample_precision, encoding_precision, aspect, rate=50.
+        int[] fields = {0x22, 8, 0x40, 8, 1, 1, 0, 1, 3840, 14, 2160, 14,
+                1, 2, 2, 3, 2, 3, 2, 4, 6, 4};
+        long acc = 0; int accBits = 0;
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        for (int i = 0; i < fields.length; i += 2) {
+            acc = (acc << fields[i + 1]) | fields[i]; accBits += fields[i + 1];
+            while (accBits >= 8) { accBits -= 8; body.write((int) (acc >> accBits) & 0xFF); }
+        }
+        if (accBits > 0) body.write((int) (acc << (8 - accBits)) & 0xFF);
+        byte[] header = join(new byte[]{0, 0, 1, (byte) 0xB0}, body.toByteArray());
+        AvsHardware.StartCodes.Sequence seq =
+                AvsHardware.StartCodes.sequenceHeader(header, AvsHardware.Kind.AVS2);
+        assertEquals(3840, seq.width);
+        assertEquals(2160, seq.height);
+        assertEquals(50f, seq.frameRate, 0.01f);
+    }
+
     /** 00 00 01 B0 + profile/level/progressive/width/height/chroma/precision/aspect/rate. */
     private static byte[] sequenceHeader(boolean progressive, int width, int height) {
         ByteArrayOutputStream bits = new ByteArrayOutputStream();
