@@ -114,7 +114,12 @@ public class ImgUtil {
             // so they do not compete with first picture.
             RequestBuilder<Drawable> builder = Glide.with(view).load(getUrl(url)).priority(vod ? com.bumptech.glide.Priority.NORMAL : com.bumptech.glide.Priority.LOW).listener(getListener(text, url, view, vod));
             if (vod) builder.centerCrop().into(view);
-            else builder.fitCenter().into(view);
+            // Channel logos render at most 48dp wide (panel 40dp,
+            // info bar 48dp) but had no decode bound: a large
+            // source logo was decoded near full size for every
+            // visible row when the panel opened mid-zap. Cap the
+            // decode well above the display size.
+            else builder.fitCenter().override(ResUtil.dp2px(64), ResUtil.dp2px(64)).into(view);
         } catch (Throwable e) {
             e.printStackTrace();
         }

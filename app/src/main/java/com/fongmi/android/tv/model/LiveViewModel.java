@@ -97,8 +97,19 @@ public class LiveViewModel extends ViewModel implements LiveDataSource {
         // Large pool, like per-channel EPG: a full XMLTV download
         // + parse is background guide work and must not occupy a
         // shared-pool slot the zap URL resolve queues on.
-        tasks.executeLarge(TaskType.XML, TaskType.XML.timeout,
-                () -> LiveApi.parseXml(item), xml::postValue, error -> xml.postValue(false));
+        // It also starts a few seconds late: parseXml fires from
+        // onLiveParsed at the same moment the first channel is
+        // auto-selected, so the (often multi-MB) guide download
+        // and parse competed with first picture for bandwidth and
+        // CPU. The guide simply lands a little later; a re-parse
+        // cancels the pending one via the task runner, and the
+        // timeout grows by the delay so the budget is unchanged.
+        long delayMs = 4_000;
+        tasks.executeLarge(TaskType.XML, TaskType.XML.timeout + delayMs,
+                () -> {
+                    Thread.sleep(delayMs);
+                    return LiveApi.parseXml(item);
+                }, xml::postValue, error -> xml.postValue(false));
     }
 
     public void getEpg(Channel item) {

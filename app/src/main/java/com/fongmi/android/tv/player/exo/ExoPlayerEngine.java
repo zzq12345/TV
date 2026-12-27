@@ -720,7 +720,8 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
             case PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> ErrorAction.REFRESH;
             case PlaybackException.ERROR_CODE_FAILED_RUNTIME_CHECK -> retryRuntimeCheck();
             case PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
-                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED -> retryContainer(e);
+                    PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                    PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED -> retryContainer(e);
             default -> ErrorAction.FATAL;
         };
     }
@@ -774,7 +775,29 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
                 ? current.localConfiguration.mimeType : null;
         boolean labelledHls = MimeTypes.APPLICATION_M3U8.equals(mime);
         String retryMime;
-        if (e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
+        if (e.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED) {
+            // Extension-less / .mpd-path FLV gateways (Phoenix FLV
+            // behind a manifest_type label) feed FLV bytes to the
+            // DASH/HLS manifest parser: Manifest Malformed with the
+            // FLV signature in the parser error. Retry once as
+            // progressive so the extractor sniff picks FLV. Gated
+            // narrowly so a genuine MPD never leaves the DASH path:
+            // DRM items are excluded, and a DASH-labelled item needs
+            // the FLV signature as evidence -- a malformed real MPD
+            // (raw &, truncated XML) stays fatal here exactly as
+            // before, its repair gate untouched.
+            boolean hasDrm = current != null && current.localConfiguration != null
+                    && current.localConfiguration.drmConfiguration != null;
+            if (!manifestMalformedIsFlv(mime, hasDrm, causeMessages(e))) {
+                return ErrorAction.FATAL;
+            }
+            // Explicit FLV label, not the octet-stream sentinel:
+            // with octet-stream the delegate re-infers DASH/HLS from
+            // a .mpd/.m3u8 path and loops back into the manifest
+            // parser. The label only routes to the progressive
+            // source; extractor sniffing picks the real container.
+            retryMime = "video/x-flv";
+        } else if (e.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED) {
             if (labelledHls) return ErrorAction.FATAL;
             retryMime = MimeTypes.APPLICATION_M3U8;
         } else {
@@ -802,6 +825,44 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
         session.nextPreload().setPlaybackSource(source, positionMs, lastSpec.getEnding(), !IsoDiscPreparation.isIso(item));
         player.prepare();
         return ErrorAction.RECOVERED;
+    }
+
+    /** Cause-chain messages joined, for the FLV-evidence check. */
+    private static String causeMessages(Throwable error) {
+        StringBuilder messages = new StringBuilder();
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause.getMessage() != null) messages.append(cause.getMessage()).append('\n');
+            if (cause.getCause() == cause) break;
+        }
+        return messages.toString();
+    }
+
+    /**
+     * True when a Manifest Malformed error is really FLV bytes fed
+     * to a manifest parser, so one progressive retry is warranted.
+     * DASH-labelled items need the parser's own FLV evidence
+     * ("position:TEXT FLV" from the XML parser reading the FLV
+     * header as text); HLS-labelled items also accept the playlist
+     * parser's not-a-playlist verdict. DRM never retries
+     * progressive. Pure, for tests.
+     */
+    static boolean manifestMalformedIsFlv(@Nullable String mime, boolean hasDrm,
+                                          @Nullable String causeMessages) {
+        if (hasDrm || mime == null || causeMessages == null) return false;
+        boolean flvEvidence = causeMessages.contains("TEXT FLV");
+        // The current item may carry the config's bare token rather
+        // than the resolver's normalised mime type.
+        String type = mime.split(";", 2)[0].trim().toLowerCase(java.util.Locale.ROOT);
+        if (type.equals(MimeTypes.APPLICATION_MPD) || type.equals("mpd")
+                || type.equals("dash") || type.equals("video/vnd.mpeg.dash.mpd")) {
+            return flvEvidence;
+        }
+        if (type.equals(MimeTypes.APPLICATION_M3U8.toLowerCase(java.util.Locale.ROOT))
+                || type.equals("hls") || type.equals("m3u8")
+                || type.equals("application/vnd.apple.mpegurl")) {
+            return flvEvidence || causeMessages.contains("does not start with #EXTM3U");
+        }
+        return false;
     }
 
     private ErrorAction seekToDefaultPosition() {

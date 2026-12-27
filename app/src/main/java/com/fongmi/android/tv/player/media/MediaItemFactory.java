@@ -82,9 +82,42 @@ public final class MediaItemFactory {
                 // rewrites HLS media playlists when Setting.isAdblock()
                 // is on (Exo engine only, mpv fetches URLs itself).
                 .setMimeType(spec.getFormat())
+                .setLiveConfiguration(buildLiveConfiguration(spec))
                 .setImageDurationMs(15000)
                 .setMediaId(spec.getKey()).build();
         return withCmgConfiguration(item);
+    }
+
+    /**
+     * HLS live start offset. With no LiveConfiguration the HLS
+     * default start position sits roughly three target durations
+     * behind the live edge -- 18-30s on the 6-10s segments common
+     * in IPTV lists -- so a zap lands far behind live and the
+     * offset then only closes at the default 1.03x catch-up speed.
+     * A 12s target (6s floor, 24s ceiling) starts about two
+     * typical segments behind the edge: closer to live without
+     * hugging the edge, where the next segment may not be
+     * published yet and a 404/rebuffer would cost more spinner
+     * than the offset saves. Playback-speed bounds keep the
+     * media3 defaults (0.97/1.03).
+     *
+     * Gated on {@link PlaySpec#isKnownHlsLive()} -- positively
+     * identified HLS live only, no DRM/SABR. An MPD item (explicit
+     * DASH format, .mpd path, or an extensionless URL that could
+     * probe-resolve to DASH) never carries this configuration, so
+     * the N1 MPD/DRM live offset, thresholds and retries are
+     * exactly as before; VOD items are likewise untouched
+     * (LiveConfiguration is ignored for non-live timelines, and
+     * the gate excludes them anyway).
+     */
+    @Nullable
+    private static MediaItem.LiveConfiguration buildLiveConfiguration(PlaySpec spec) {
+        if (!spec.isKnownHlsLive()) return null;
+        return new MediaItem.LiveConfiguration.Builder()
+                .setTargetOffsetMs(12_000)
+                .setMinOffsetMs(6_000)
+                .setMaxOffsetMs(24_000)
+                .build();
     }
 
     public static MediaItem withCmgConfiguration(MediaItem item) {

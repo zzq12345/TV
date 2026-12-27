@@ -92,7 +92,31 @@ public class LivePlaybackController {
         this.state = state;
     }
 
+    // Deferred keep-position save: setKeep writes Room on the
+    // calling (main) thread, and it sat in front of every zap's
+    // URL resolve. Coalesce through one Runnable (App.post
+    // replaces the pending copy, so rapid zapping saves only the
+    // final channel) and run it after first picture; reset()
+    // flushes so leaving live never loses the position.
+    private Channel pendingKeepChannel;
+    private final Runnable saveKeep = () -> {
+        Channel channel = pendingKeepChannel;
+        pendingKeepChannel = null;
+        if (channel != null) LiveConfig.get().setKeep(channel);
+    };
+
+    private void scheduleKeep(Channel channel) {
+        pendingKeepChannel = channel;
+        App.post(saveKeep, 2_000);
+    }
+
+    private void flushKeep() {
+        App.removeCallbacks(saveKeep);
+        saveKeep.run();
+    }
+
     public void reset() {
+        flushKeep();
         dataSource.cancelUrl();
         pendingRecheckRequest = null;
         pendingRecheckError = null;
@@ -112,9 +136,19 @@ public class LivePlaybackController {
         boolean restore = activeRequest != null && activeRequest.matches(channel);
         state.setChannel(channel);
         skipDemotedLines(channel);
-        host.renderChannelSelection(channel);
-        if (restore) restorePlaybackIfNeeded();
-        else requestLive(false);
+        // Submit the URL resolve before rendering the selection:
+        // render does EPG lookup, artwork and adapter work on the
+        // main thread, and every millisecond of it used to delay
+        // the resolve submission behind it. Both still complete in
+        // this same main-thread call, so the UI is updated before
+        // the next frame and before any async result can land.
+        if (restore) {
+            host.renderChannelSelection(channel);
+            restorePlaybackIfNeeded();
+        } else {
+            requestLive(false);
+            host.renderChannelSelection(channel);
+        }
     }
 
     /**
@@ -204,7 +238,15 @@ public class LivePlaybackController {
     private void startResolvedPlayback(Result result, LivePlayRequest request, String realUrl) {
         long position = result.hasPosition() ? result.getPosition() : request.getPosition();
         state.setPlayingRequest(request, realUrl);
-        host.startPlayback(result, position, publishPlaybackMetadata(getEpgData(request)));
+        // Build the metadata for the start call, but publish it
+        // after: publishing first ran the EPG sort and a
+        // setMetadata/replaceMediaItem against the OLD item, all
+        // serially in front of engine start, for an item the start
+        // immediately replaced. After start the same metadata is
+        // already on the item, so publish is UI text only.
+        MediaMetadata metadata = buildAndStorePlaybackMetadata(getEpgData(request));
+        host.startPlayback(result, position, metadata);
+        host.renderPlaybackMetadata(metadata);
     }
 
     private void failPlayback(String msg) {
@@ -317,8 +359,9 @@ public class LivePlaybackController {
         Channel channel = state.getChannel();
         if (channel == null || channel.isOnly()) return;
         channel.switchLine(next);
-        host.renderLineSelection(channel, show);
+        // Resolve first, render second (see selectChannel).
         requestLive(false);
+        host.renderLineSelection(channel, show);
     }
 
     private void moveChannel(int delta) {
@@ -404,7 +447,7 @@ public class LivePlaybackController {
     private boolean requestLive(boolean retry) {
         Channel channel = state.getChannel();
         if (channel == null) return false;
-        LiveConfig.get().setKeep(channel);
+        scheduleKeep(channel);
         return requestPlayback(LivePlayRequest.live(channel, C.TIME_UNSET), true, retry);
     }
 
@@ -456,6 +499,12 @@ public class LivePlaybackController {
     }
 
     private MediaMetadata publishPlaybackMetadata(@Nullable EpgData liveData) {
+        MediaMetadata metadata = buildAndStorePlaybackMetadata(liveData);
+        host.renderPlaybackMetadata(metadata);
+        return metadata;
+    }
+
+    private MediaMetadata buildAndStorePlaybackMetadata(@Nullable EpgData liveData) {
         LivePlayRequest request = state.getActiveRequest();
         boolean catchup = request != null && request.isCatchup();
         Channel channel = request == null ? state.getChannel() : request.getChannel();
@@ -463,7 +512,6 @@ public class LivePlaybackController {
         int mediaType = catchup ? MediaMetadata.MEDIA_TYPE_VIDEO : MediaMetadata.MEDIA_TYPE_TV_CHANNEL;
         MediaMetadata metadata = buildPlaybackMetadata(channel, data).buildUpon().setMediaType(mediaType).build();
         state.setPlaybackMetadata(metadata);
-        host.renderPlaybackMetadata(metadata);
         return metadata;
     }
 

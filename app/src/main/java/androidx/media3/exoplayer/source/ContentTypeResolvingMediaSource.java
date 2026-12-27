@@ -133,7 +133,8 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             // progressive extractor ("Container Unsupported" on the
             // playlist text). This also covers loopback proxy URLs
             // carrying ?type=m3u8, for any host.
-            String normalised = normalisedMimeType(uri, mimeType);
+            String normalised = normalisedMimeType(uri, mimeType,
+                    mediaItem.localConfiguration.drmConfiguration != null);
             if (normalised != null) {
                 return normalised.equals(mimeType) ? mediaItem
                         : mediaItem.buildUpon().setMimeType(normalised).build();
@@ -186,7 +187,7 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
         }
 
         @Nullable
-        private static String normalisedMimeType(Uri uri, @Nullable String mimeType) {
+        private static String normalisedMimeType(Uri uri, @Nullable String mimeType, boolean hasDrm) {
             if (mimeType != null) {
                 String type = mimeType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
                 switch (type) {
@@ -195,14 +196,28 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
                             // Bare format tokens from live configs that did
                             // not pass through LiveParser's conversion.
                             "hls", "m3u8" -> {
-                        return MimeTypes.APPLICATION_M3U8;
+                        // A manifest label must not cover an .flv
+                        // path: live configs carrying a stray
+                        // manifest_type=mpd/hls for the Phoenix FLV
+                        // channel sent FLV bytes into the DASH XML
+                        // parser (Manifest Malformed, position:TEXT
+                        // FLV) with no recovery. The concrete path
+                        // extension wins, mirroring the explicit
+                        // progressive label winning over a query
+                        // ".mpd" below. DRM items keep their manifest
+                        // label untouched: a protected DASH stream is
+                        // never relabelled progressive here.
+                        return flvPathOverridesManifestLabel(uri.getPath(), hasDrm)
+                                ? "video/x-flv" : MimeTypes.APPLICATION_M3U8;
                     }
                     case "application/dash+xml", "video/vnd.mpeg.dash.mpd",
                             "dash", "mpd" -> {
-                        return MimeTypes.APPLICATION_MPD;
+                        return flvPathOverridesManifestLabel(uri.getPath(), hasDrm)
+                                ? "video/x-flv" : MimeTypes.APPLICATION_MPD;
                     }
                     case "application/vnd.ms-sstr+xml" -> {
-                        return MimeTypes.APPLICATION_SS;
+                        return flvPathOverridesManifestLabel(uri.getPath(), hasDrm)
+                                ? "video/x-flv" : MimeTypes.APPLICATION_SS;
                     }
                     default -> {
                         // An explicit progressive type from the spider /
@@ -393,6 +408,20 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
                 case "wav" -> "audio/wav";
                 default -> null;
             };
+        }
+
+        /**
+         * True when an .flv/.f4v path must override an HLS/DASH/SS
+         * manifest label. Narrow on purpose: FLV is the live-gateway
+         * container a stray manifest_type label misroutes into the
+         * manifest parsers, while other progressive extensions keep
+         * the established label-wins behaviour. DRM never overrides.
+         * Pure, for tests.
+         */
+        public static boolean flvPathOverridesManifestLabel(@Nullable String path, boolean hasDrm) {
+            if (hasDrm || path == null) return false;
+            String lower = path.toLowerCase(Locale.ROOT);
+            return lower.endsWith(".flv") || lower.endsWith(".f4v");
         }
 
         /** Progressive mime type for a path's extension, or null. */

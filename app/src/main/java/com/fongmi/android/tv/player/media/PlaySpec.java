@@ -294,6 +294,31 @@ public class PlaySpec {
         return !path.substring(0, cut).toLowerCase(Locale.ROOT).endsWith(".mpd");
     }
 
+
+    /**
+     * Live item that is positively identified as HLS before any
+     * probing: an explicit HLS format, or a .m3u8/.m3u URL path
+     * with no contradicting format. Unlike {@link #isFastFailLive()}
+     * this never returns true for an extensionless/formatless URL,
+     * because such an item can still probe-resolve to DASH -- and
+     * anything gated on this test (the HLS live start offset in
+     * MediaItemFactory) must provably never reach an MPD. DRM and
+     * SABR are excluded exactly as in {@link #isFastFailLive()}.
+     */
+    public boolean isKnownHlsLive() {
+        if (!live || getDrm() != null || sabr != null) return false;
+        if (MimeTypes.APPLICATION_M3U8.equals(getFormat())) return true;
+        if (getFormat() != null || url == null) return false;
+        String path = url;
+        int cut = path.length();
+        int query = path.indexOf('?');
+        if (query >= 0) cut = Math.min(cut, query);
+        int fragment = path.indexOf('#');
+        if (fragment >= 0) cut = Math.min(cut, fragment);
+        String lower = path.substring(0, cut).toLowerCase(Locale.ROOT);
+        return lower.endsWith(".m3u8") || lower.endsWith(".m3u");
+    }
+
     public Drm getDrm() {
         return timeshiftDrm == null ? drm : timeshiftDrm;
     }

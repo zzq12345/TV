@@ -13,13 +13,11 @@ import androidx.media3.datasource.TransferListener;
 
 import com.github.catvod.utils.Task;
 
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * DASH manifest tolerance (Exo path): some providers ship an MPD that is
@@ -44,18 +42,11 @@ final class MpdRepairDataSource implements DataSource {
 
     private static final int PEEK_BYTES = 32768;
     private static final int MAX_MANIFEST_BYTES = 16 * 1024 * 1024;
-    // Root element with a name boundary, optionally namespace-prefixed.
-    private static final Pattern ROOT = Pattern.compile("<(?:[A-Za-z_][\\w.-]*:)?MPD(?=[\\s/>])");
-    private static final Pattern PERIOD = Pattern.compile("<(?:[A-Za-z_][\\w.-]*:)?(?:Period|AdaptationSet)(?=[\\s/>])");
 
     private final DataSource upstream;
     private byte[] buffered;
     private int bufferedPosition;
     private long bufferedRemaining;
-    // Chunk already read past the manifest size cap, served after the
-    // buffered prefix without copying the whole prefix to append it.
-    private byte[] pending;
-    private int pendingPosition;
     private boolean bufferedOnly;
     private boolean upstreamClosed;
     // Total bytes this open may serve (the DataSpec length), so a
@@ -93,8 +84,6 @@ final class MpdRepairDataSource implements DataSource {
         buffered = null;
         bufferedPosition = 0;
         bufferedRemaining = 0;
-        pending = null;
-        pendingPosition = 0;
         bufferedOnly = false;
         bufferedUri = null;
         bufferedHeaders = null;
@@ -113,44 +102,95 @@ final class MpdRepairDataSource implements DataSource {
         }
         try {
             long length = upstream.open(dataSpec);
+            // Response headers do not change during an open, so the
+            // media-label verdict is taken once, not re-parsed from the
+            // header map after every peek read. A media-labelled
+            // response is a segment whatever its first bytes contain
+            // (see isMediaLabel), so its peek ends at the first read:
+            // waiting to accumulate 512 bytes before open() returns
+            // only stalls the segment's first read on a trickling
+            // live-edge response whose classification is already final.
+            boolean mediaLabel = isMediaLabel(upstream.getResponseHeaders());
             int peekSize = length == C.LENGTH_UNSET ? PEEK_BYTES
                     : (int) Math.min(PEEK_BYTES, length);
             byte[] prefix = new byte[Math.max(peekSize, 1)];
             int prefixLength = 0;
+            boolean mpd = false;
+            int evaluatedLength = -1;
             while (prefixLength < peekSize) {
                 int read = upstream.read(prefix, prefixLength, peekSize - prefixLength);
                 if (read == C.RESULT_END_OF_INPUT) break;
                 if (read == 0) throw new IOException("Upstream returned 0 bytes");
                 prefixLength += read;
+                if (mediaLabel) break;
                 // Stop peeking as soon as the answer is known: a
                 // manifest is read whole below anyway, and a binary
                 // segment must not stall open() until 32 KB trickle in.
-                if (looksLikeMpd(prefix, prefixLength) || !couldBeMpd(prefix, prefixLength)) break;
+                mpd = looksLikeMpd(prefix, prefixLength);
+                evaluatedLength = prefixLength;
+                if (mpd || !couldBeMpd(prefix, prefixLength)) break;
             }
-            if (!looksLikeMpd(prefix, prefixLength)) {
+            // Reuse the loop's verdict when it covered the final prefix
+            // instead of rescanning it; only an EOF/empty peek (never
+            // evaluated, or evaluated before the last bytes) rescans.
+            if (!mediaLabel && evaluatedLength != prefixLength) {
+                mpd = looksLikeMpd(prefix, prefixLength);
+            }
+            if (mediaLabel || !mpd) {
                 // A segment: serve the peeked prefix, then stream the rest.
                 buffered = prefix;
                 bufferedRemaining = prefixLength;
                 return length;
             }
-            ByteArrayOutputStream whole = new ByteArrayOutputStream();
-            whole.write(prefix, 0, prefixLength);
-            byte[] chunk = new byte[8192];
-            int read;
-            while ((read = upstream.read(chunk, 0, chunk.length)) != C.RESULT_END_OF_INPUT) {
-                if (read == 0) throw new IOException("Upstream returned 0 bytes");
-                if (whole.size() + read > MAX_MANIFEST_BYTES) {
+            // Read the manifest whole, directly into the array that
+            // will be served from: no chunk buffer copied into a
+            // ByteArrayOutputStream and copied out again at the end.
+            // A known length within the cap is allocated exactly; an
+            // unknown length reuses the peek array and doubles it, so
+            // growth copies stay amortised. One byte past the cap is
+            // enough to prove the manifest is oversized.
+            byte[] whole;
+            int filled = prefixLength;
+            if (length != C.LENGTH_UNSET && length <= MAX_MANIFEST_BYTES && length > prefix.length) {
+                whole = new byte[(int) length];
+                System.arraycopy(prefix, 0, whole, 0, prefixLength);
+            } else {
+                whole = prefix;
+            }
+            while (true) {
+                if (filled > MAX_MANIFEST_BYTES) {
                     // Pathological manifest: stop buffering, serve what
                     // was read plus the rest of the stream unrepaired
                     // rather than holding it all in memory.
-                    buffered = whole.toByteArray();
-                    bufferedRemaining = buffered.length;
-                    pending = new byte[read];
-                    System.arraycopy(chunk, 0, pending, 0, read);
-                    pendingPosition = 0;
+                    buffered = whole;
+                    bufferedRemaining = filled;
                     return length;
                 }
-                whole.write(chunk, 0, read);
+                if (filled == whole.length) {
+                    // Exactly full: probe for one more chunk before
+                    // growing, so a manifest that ends exactly at the
+                    // capacity (the known-length case) is not copied
+                    // into a doubled array just to read EOF. An
+                    // upstream serving more than its stated length is
+                    // still read whole, as before.
+                    byte[] probe = new byte[8192];
+                    int read = upstream.read(probe, 0,
+                            (int) Math.min(probe.length, MAX_MANIFEST_BYTES + 1L - filled));
+                    if (read == C.RESULT_END_OF_INPUT) break;
+                    if (read == 0) throw new IOException("Upstream returned 0 bytes");
+                    int capacity = (int) Math.min(MAX_MANIFEST_BYTES + 1L,
+                            Math.max(whole.length * 2L, (long) filled + read));
+                    whole = Arrays.copyOf(whole, capacity);
+                    System.arraycopy(probe, 0, whole, filled, read);
+                    filled += read;
+                    continue;
+                }
+                int toRead = (int) Math.min(whole.length - filled,
+                        MAX_MANIFEST_BYTES + 1L - filled);
+                int read = upstream.read(whole, filled, toRead);
+                if (read == C.RESULT_END_OF_INPUT) break;
+                if (read == 0) throw new IOException("Upstream returned 0 bytes");
+                filled += read;
             }
             bufferedUri = upstream.getUri() != null ? upstream.getUri() : dataSpec.uri;
             bufferedHeaders = upstream.getResponseHeaders();
@@ -158,15 +198,22 @@ final class MpdRepairDataSource implements DataSource {
             synchronized (this) {
                 upstreamClosed = true;
             }
-            byte[] manifest = whole.toByteArray();
-            byte[] repaired = DashManifestRepair.repair(manifest);
+            byte[] repaired = DashManifestRepair.repair(whole, filled);
             // A repaired result without any Period/AdaptationSet is not
             // a manifest that was misdetected (e.g. a text segment
             // quoting "<MPD"): serve the original bytes untouched
-            // rather than the repairer's interpretation of them.
-            buffered = repaired == null || !isPlausibleMpd(repaired) ? manifest : repaired;
+            // rather than the repairer's interpretation of them. An
+            // unrepaired (well-formed) manifest is served as read,
+            // from the same array, with no copy.
+            long available;
+            if (repaired != null && isPlausibleMpd(repaired, repaired.length)) {
+                buffered = repaired;
+                available = repaired.length;
+            } else {
+                buffered = whole;
+                available = filled;
+            }
             bufferedOnly = true;
-            long available = buffered.length;
             if (dataSpec.length != C.LENGTH_UNSET) available = Math.min(available, dataSpec.length);
             bufferedRemaining = available;
             return available;
@@ -190,39 +237,132 @@ final class MpdRepairDataSource implements DataSource {
         }
     }
 
-    private boolean looksLikeMpd(byte[] buffer, int length) {
-        // A response the server labels as media is a segment even if
-        // its first bytes happen to contain "<MPD".
-        String contentType = firstHeader(upstream.getResponseHeaders(), "Content-Type");
-        if (contentType != null) {
-            String type = contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
-            if (type.startsWith("video/") || type.startsWith("audio/") || type.startsWith("image/")) {
-                return false;
-            }
-        }
-        String head = new String(buffer, 0, length, java.nio.charset.StandardCharsets.ISO_8859_1);
+    /**
+     * A response the server labels as media is a segment even if its
+     * first bytes happen to contain "{@code <MPD}".
+     * {@code video/vnd.mpeg.dash.mpd} is a manifest label some CDNs
+     * use, not a media segment: excluding it here skipped the repair
+     * and the raw-&amp; MPD died as Manifest Malformed / unterminated
+     * entity ref, the exact fault this class exists to fix.
+     */
+    private static boolean isMediaLabel(Map<String, List<String>> headers) {
+        String contentType = firstHeader(headers, "Content-Type");
+        if (contentType == null) return false;
+        String type = contentType.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+        return !type.equals("video/vnd.mpeg.dash.mpd")
+                && (type.startsWith("video/") || type.startsWith("audio/")
+                || type.startsWith("image/"));
+    }
+
+    /**
+     * Whether the peeked prefix is an MPD root element, optionally
+     * namespace-prefixed, with a name boundary. Byte-for-byte the
+     * decision the previous ISO-8859-1 string + regex version made
+     * (the media-label half now lives in {@link #isMediaLabel}), but
+     * without allocating a string copy of the prefix and running a
+     * regex over it after every peek read, on every segment open.
+     */
+    private static boolean looksLikeMpd(byte[] buffer, int length) {
         // UTF-16 manifests interleave NUL bytes between the ASCII.
-        if (head.contains("<\u0000M\u0000P\u0000D\u0000") || head.contains("\u0000<\u0000M\u0000P\u0000D")) {
-            return true;
-        }
-        Matcher root = ROOT.matcher(head);
-        if (!root.find()) return false;
+        if (containsUtf16Mpd(buffer, length)) return true;
+        int root = rootStart(buffer, length);
+        if (root < 0) return false;
         // Binary data before the root means this is a segment that
         // merely contains the bytes "<MPD", not a manifest with junk
         // printed before it (junk is text).
-        for (int i = 0; i < root.start(); i++) {
-            char c = head.charAt(i);
-            if (c < 0x20 && c != '\t' && c != '\r' && c != '\n') return false;
+        for (int i = 0; i < root; i++) {
+            int b = buffer[i] & 0xFF;
+            if (b < 0x20 && b != '\t' && b != '\r' && b != '\n') return false;
         }
         // A root far into the response (long junk/comment prolog) must
         // carry the DASH namespace to be believed; a root near the
         // start is accepted even from sloppy generators without one.
-        if (root.start() > 2048) {
-            int tagEnd = head.indexOf('>', root.start());
-            String tag = head.substring(root.start(), tagEnd < 0 ? head.length() : tagEnd);
-            if (!tag.contains("urn:mpeg:dash")) return false;
+        if (root > 2048) {
+            int tagEnd = indexOf(buffer, root, length, (byte) '>');
+            int tagLimit = tagEnd < 0 ? length : tagEnd;
+            if (!containsAscii(buffer, root, tagLimit, "urn:mpeg:dash")) return false;
         }
         return true;
+    }
+
+    /** Start of the first {@code <(?:prefix:)?MPD(?=[\s/>])}, or -1. */
+    private static int rootStart(byte[] buffer, int length) {
+        for (int i = 0; i < length; i++) {
+            if (buffer[i] == '<' && matchesElement(buffer, i + 1, length, "MPD")) return i;
+        }
+        return -1;
+    }
+
+    /**
+     * Whether an element name at {@code pos} is {@code name} or
+     * {@code prefix:name} (prefix {@code [A-Za-z_][\w.-]*}), followed
+     * by a name boundary {@code [\s/>]}. The regex alternation this
+     * replaces could match either way at the same position (e.g.
+     * {@code <MPD:MPD>}); both are tried here too.
+     */
+    private static boolean matchesElement(byte[] buffer, int pos, int length, String name) {
+        if (matchesName(buffer, pos, length, name)) return true;
+        if (pos < length && isNameStart(buffer[pos])) {
+            int j = pos + 1;
+            while (j < length && isNameChar(buffer[j])) j++;
+            if (j < length && buffer[j] == ':') {
+                return matchesName(buffer, j + 1, length, name);
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesName(byte[] buffer, int pos, int length, String name) {
+        int end = pos + name.length();
+        if (end >= length) return false; // the boundary byte must be present
+        for (int i = 0; i < name.length(); i++) {
+            if (buffer[pos + i] != (byte) name.charAt(i)) return false;
+        }
+        byte boundary = buffer[end];
+        return boundary == ' ' || boundary == '\t' || boundary == '\n'
+                || boundary == '\u000B' || boundary == '\f' || boundary == '\r'
+                || boundary == '/' || boundary == '>';
+    }
+
+    private static boolean isNameStart(byte b) {
+        return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b == '_';
+    }
+
+    /** {@code [\w.-]} with the default (ASCII) {@code \w}. */
+    private static boolean isNameChar(byte b) {
+        return isNameStart(b) || b >= '0' && b <= '9' || b == '.' || b == '-';
+    }
+
+    /** {@code <\0M\0P\0D\0} or {@code \0<\0M\0P\0D}, the UTF-16 spellings of the root. */
+    private static boolean containsUtf16Mpd(byte[] buffer, int length) {
+        for (int i = 0; i + 8 <= length; i++) {
+            if (buffer[i] == '<' && buffer[i + 1] == 0 && buffer[i + 2] == 'M' && buffer[i + 3] == 0
+                    && buffer[i + 4] == 'P' && buffer[i + 5] == 0 && buffer[i + 6] == 'D' && buffer[i + 7] == 0) {
+                return true;
+            }
+            if (buffer[i] == 0 && buffer[i + 1] == '<' && buffer[i + 2] == 0 && buffer[i + 3] == 'M'
+                    && buffer[i + 4] == 0 && buffer[i + 5] == 'P' && buffer[i + 6] == 0 && buffer[i + 7] == 'D') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int indexOf(byte[] buffer, int from, int length, byte target) {
+        for (int i = from; i < length; i++) {
+            if (buffer[i] == target) return i;
+        }
+        return -1;
+    }
+
+    private static boolean containsAscii(byte[] buffer, int from, int to, String ascii) {
+        int limit = to - ascii.length();
+        for (int i = from; i <= limit; i++) {
+            int j = 0;
+            while (j < ascii.length() && buffer[i + j] == (byte) ascii.charAt(j)) j++;
+            if (j == ascii.length()) return true;
+        }
+        return false;
     }
 
     /** Whether more peek bytes could still turn this into an MPD. */
@@ -241,15 +381,45 @@ final class MpdRepairDataSource implements DataSource {
             int b = buffer[i] & 0xFF;
             if (b < 0x20 && b != '\t' && b != '\r' && b != '\n') return false;
         }
-        String head = new String(buffer, 0, Math.min(length, 16), java.nio.charset.StandardCharsets.ISO_8859_1);
-        return !head.startsWith("#EXT");
+        return !(buffer[0] == '#' && buffer[1] == 'E' && buffer[2] == 'X' && buffer[3] == 'T');
     }
 
-    private static boolean isPlausibleMpd(byte[] bytes) {
-        String text = new String(bytes, java.nio.charset.StandardCharsets.ISO_8859_1);
-        if (PERIOD.matcher(text).find()) return true;
-        // UTF-16: strip the interleaved NULs and look again.
-        return text.indexOf('\u0000') >= 0 && PERIOD.matcher(text.replace("\u0000", "")).find();
+    /**
+     * Whether the bytes contain a {@code Period}/{@code AdaptationSet}
+     * element. Scanned in place: the previous version first copied the
+     * whole manifest into an ISO-8859-1 string to regex-search it, on
+     * every refresh of a repaired manifest. The scan stops at the
+     * first match, normally near the start.
+     */
+    private static boolean isPlausibleMpd(byte[] bytes, int length) {
+        if (containsPeriod(bytes, length)) return true;
+        // UTF-16: strip the interleaved NULs and look again. Only this
+        // rare path allocates, and only when NULs are present at all.
+        boolean hasNul = false;
+        for (int i = 0; i < length; i++) {
+            if (bytes[i] == 0) {
+                hasNul = true;
+                break;
+            }
+        }
+        if (!hasNul) return false;
+        byte[] stripped = new byte[length];
+        int strippedLength = 0;
+        for (int i = 0; i < length; i++) {
+            if (bytes[i] != 0) stripped[strippedLength++] = bytes[i];
+        }
+        return containsPeriod(stripped, strippedLength);
+    }
+
+    private static boolean containsPeriod(byte[] buffer, int length) {
+        for (int i = 0; i < length; i++) {
+            if (buffer[i] != '<') continue;
+            if (matchesElement(buffer, i + 1, length, "Period")
+                    || matchesElement(buffer, i + 1, length, "AdaptationSet")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Nullable
@@ -276,10 +446,6 @@ final class MpdRepairDataSource implements DataSource {
             System.arraycopy(buffered, bufferedPosition, buffer, offset, count);
             bufferedPosition += count;
             bufferedRemaining -= count;
-        } else if (pending != null && pendingPosition < pending.length) {
-            count = Math.min(wanted, pending.length - pendingPosition);
-            System.arraycopy(pending, pendingPosition, buffer, offset, count);
-            pendingPosition += count;
         } else if (bufferedOnly) {
             return C.RESULT_END_OF_INPUT;
         } else {
@@ -304,7 +470,6 @@ final class MpdRepairDataSource implements DataSource {
     @Override
     public void close() throws IOException {
         buffered = null;
-        pending = null;
         bufferedOnly = false;
         bufferedUri = null;
         bufferedHeaders = null;

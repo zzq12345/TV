@@ -27,7 +27,6 @@ final class DashManifestRepair {
     // Root element, optionally namespace-prefixed (<mpd:MPD ...>), with a
     // name boundary so <MPDX> does not match.
     private static final Pattern ROOT_START = Pattern.compile("<(?:[A-Za-z_][\\w.-]*:)?MPD(?=[\\s/>])");
-    private static final Pattern ROOT_END = Pattern.compile("</(?:[A-Za-z_][\\w.-]*:)?MPD\\s*>");
     private static final Pattern ENTITY_DECL = Pattern.compile("<!ENTITY\\s+([A-Za-z_][\\w.-]*)\\s");
 
     private DashManifestRepair() {
@@ -35,14 +34,23 @@ final class DashManifestRepair {
 
     @Nullable
     static byte[] repair(byte[] bytes) {
-        Charset charset = charsetOf(bytes);
-        String text = new String(bytes, charset);
+        return repair(bytes, bytes.length);
+    }
+
+    /** As {@link #repair(byte[])}, over the first {@code length} bytes only. */
+    @Nullable
+    static byte[] repair(byte[] bytes, int length) {
+        Charset charset = charsetOf(bytes, length);
+        String text = new String(bytes, 0, length, charset);
         String fixed = repair(text);
+        // repair(String) returns the input itself when nothing needed
+        // fixing (the common, well-formed case), so this is an identity
+        // check there, not a full-length comparison.
         if (fixed.equals(text)) return null;
         byte[] body = fixed.getBytes(charset);
         // Keep a BOM the manifest arrived with: the parser uses it to
         // recognise UTF-16.
-        int bom = bomLength(bytes);
+        int bom = bomLength(bytes, length);
         if (bom == 0) return body;
         byte[] result = new byte[bom + body.length];
         System.arraycopy(bytes, 0, result, 0, bom);
@@ -50,31 +58,31 @@ final class DashManifestRepair {
         return result;
     }
 
-    private static int bomLength(byte[] bytes) {
-        if (bytes.length >= 3 && bytes[0] == (byte) 0xEF && bytes[1] == (byte) 0xBB && bytes[2] == (byte) 0xBF) return 3;
+    private static int bomLength(byte[] bytes, int length) {
+        if (length >= 3 && bytes[0] == (byte) 0xEF && bytes[1] == (byte) 0xBB && bytes[2] == (byte) 0xBF) return 3;
         // A lone 0xFF/0xFE first byte is junk, not a BOM: only the
         // matched pair counts, otherwise two junk bytes would be
         // prepended to the repaired manifest.
-        if (bytes.length >= 2 && ((bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xFE)
+        if (length >= 2 && ((bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xFE)
                 || (bytes[0] == (byte) 0xFE && bytes[1] == (byte) 0xFF))) return 2;
         return 0;
     }
 
     /** The declared encoding (or BOM), so titles in e.g. ISO-8859-1 survive the round trip. */
-    private static Charset charsetOf(byte[] bytes) {
-        if (bytes.length >= 3 && bytes[0] == (byte) 0xEF && bytes[1] == (byte) 0xBB && bytes[2] == (byte) 0xBF) {
+    private static Charset charsetOf(byte[] bytes, int length) {
+        if (length >= 3 && bytes[0] == (byte) 0xEF && bytes[1] == (byte) 0xBB && bytes[2] == (byte) 0xBF) {
             return StandardCharsets.UTF_8;
         }
-        if (bytes.length >= 2 && bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xFE) return StandardCharsets.UTF_16LE;
-        if (bytes.length >= 2 && bytes[0] == (byte) 0xFE && bytes[1] == (byte) 0xFF) return StandardCharsets.UTF_16BE;
+        if (length >= 2 && bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xFE) return StandardCharsets.UTF_16LE;
+        if (length >= 2 && bytes[0] == (byte) 0xFE && bytes[1] == (byte) 0xFF) return StandardCharsets.UTF_16BE;
         // UTF-16 without a BOM is recognised by the NUL pattern of the
         // opening "<" (XML spec appendix F), exactly as the parser does.
         // Without this a valid UTF-16 manifest was decoded as UTF-8,
         // its NULs stripped and "&amp;" mangled to "&amp;amp;", then
         // re-served as UTF-8 bytes still declaring encoding="UTF-16".
-        if (bytes.length >= 2 && bytes[0] == '<' && bytes[1] == 0) return StandardCharsets.UTF_16LE;
-        if (bytes.length >= 2 && bytes[0] == 0 && bytes[1] == '<') return StandardCharsets.UTF_16BE;
-        String head = new String(bytes, 0, Math.min(bytes.length, 256), StandardCharsets.ISO_8859_1);
+        if (length >= 2 && bytes[0] == '<' && bytes[1] == 0) return StandardCharsets.UTF_16LE;
+        if (length >= 2 && bytes[0] == 0 && bytes[1] == '<') return StandardCharsets.UTF_16BE;
+        String head = new String(bytes, 0, Math.min(length, 256), StandardCharsets.ISO_8859_1);
         Matcher matcher = ENCODING.matcher(head);
         if (matcher.find()) {
             String declared = matcher.group(1);
@@ -107,72 +115,189 @@ final class DashManifestRepair {
             if (declaration >= 0) start = Math.min(start, declaration);
             int doctype = text.lastIndexOf("<!DOCTYPE", root.start());
             if (doctype >= 0) start = Math.min(start, doctype);
-            if (!text.substring(0, start).isBlank()) text = text.substring(start);
+            if (!isBlank(text, 0, start)) text = text.substring(start);
         }
-        Matcher rootEnd = ROOT_END.matcher(text);
-        int end = -1;
-        int endLength = 0;
-        while (rootEnd.find()) {
-            end = rootEnd.start();
-            endLength = rootEnd.end() - rootEnd.start();
-        }
-        if (end >= 0 && !text.substring(end + endLength).isBlank()) {
-            // Trailing comments/PIs are valid XML misc and are kept;
-            // only junk that is not markup is dropped.
-            String tail = text.substring(end + endLength).trim();
-            if (!tail.startsWith("<!--") && !tail.startsWith("<?")) {
-                text = text.substring(0, end + endLength);
+        long rootEnd = lastRootEnd(text);
+        if (rootEnd >= 0) {
+            int tailStart = (int) rootEnd; // packed: low half is the end index
+            if (!isBlank(text, tailStart, text.length())) {
+                // Trailing comments/PIs are valid XML misc and are kept;
+                // only junk that is not markup is dropped. trim() removes
+                // leading chars <= ' ', so the first char above that is
+                // where the trimmed tail starts.
+                int first = tailStart;
+                while (first < text.length() && text.charAt(first) <= ' ') first++;
+                if (!text.startsWith("<!--", first) && !text.startsWith("<?", first)) {
+                    text = text.substring(0, tailStart);
+                }
             }
         }
         // Entities the manifest itself defines in a DOCTYPE internal
         // subset are valid references, not faults: pass them through
-        // instead of escaping them into literal text.
-        Set<String> definedEntities = new HashSet<>();
-        Matcher entity = ENTITY_DECL.matcher(text);
-        while (entity.find()) definedEntities.add(entity.group(1));
+        // instead of escaping them into literal text. The contains()
+        // guard is a necessary condition for the pattern, so skipping
+        // the regex scan when it is absent changes nothing.
+        Set<String> definedEntities = Set.of();
+        if (text.contains("<!ENTITY")) {
+            definedEntities = new HashSet<>();
+            Matcher entity = ENTITY_DECL.matcher(text);
+            while (entity.find()) definedEntities.add(entity.group(1));
+        }
 
-        StringBuilder out = new StringBuilder(text.length() + 64);
+        // Lazy output: a well-formed manifest (the common case, every
+        // live refresh) is returned as-is without building a copy of
+        // it. The builder is only created at the first actual repair,
+        // seeded with everything kept verbatim up to that point.
+        Out out = new Out(text);
+        int length = text.length();
         int i = 0;
-        while (i < text.length()) {
+        while (i < length) {
             char c = text.charAt(i);
-            if (text.startsWith("<!--", i)) {
-                i = copyUntil(text, i, "-->", out);
-            } else if (text.startsWith("<![CDATA[", i)) {
-                i = copyUntil(text, i, "]]>", out);
-            } else if (text.startsWith("<?", i)) {
-                i = copyUntil(text, i, "?>", out);
-            } else if (text.startsWith("<!", i)) {
-                i = copyDeclaration(text, i, out);
-            } else if (c == '<' && i + 1 < text.length()
-                    && (Character.isLetter(text.charAt(i + 1)) || text.charAt(i + 1) == '_' || text.charAt(i + 1) == '/')) {
-                i = copyTag(text, i, out, definedEntities);
-            } else if (c == '<') {
-                out.append("&lt;"); // a stray "<" in a title or URL
-                i++;
-            } else if (text.startsWith("]]>", i)) {
-                out.append("]]&gt;");
-                i += 3;
+            if (c == '<') {
+                int stop;
+                if (text.startsWith("<!--", i)) {
+                    stop = copyUntil(text, i, "-->");
+                } else if (text.startsWith("<![CDATA[", i)) {
+                    stop = copyUntil(text, i, "]]>");
+                } else if (text.startsWith("<?", i)) {
+                    stop = copyUntil(text, i, "?>");
+                } else if (text.startsWith("<!", i)) {
+                    stop = copyDeclaration(text, i);
+                } else if (i + 1 < length
+                        && (Character.isLetter(text.charAt(i + 1)) || text.charAt(i + 1) == '_' || text.charAt(i + 1) == '/')) {
+                    i = copyTag(text, i, out, definedEntities);
+                    continue;
+                } else {
+                    out.replace(i, i + 1, "&lt;"); // a stray "<" in a title or URL
+                    i++;
+                    continue;
+                }
+                out.keep(i, stop);
+                i = stop;
             } else if (c == '&') {
                 i = copyAmpersand(text, i, out, definedEntities);
-            } else if (isXmlChar(c)) {
-                out.append(c);
+            } else if (c == ']' && text.startsWith("]]>", i)) {
+                out.replace(i, i + 3, "]]&gt;");
+                i += 3;
+            } else if (!isXmlChar(c)) {
+                out.replace(i, i + 1, ""); // control characters XML 1.0 forbids
                 i++;
             } else {
-                i++; // control characters XML 1.0 forbids
+                // Ordinary text: keep the whole run up to the next
+                // character that could need repair, in one piece.
+                int j = i + 1;
+                while (j < length) {
+                    char d = text.charAt(j);
+                    if (d == '<' || d == '&' || !isXmlChar(d)) break;
+                    if (d == ']' && text.startsWith("]]>", j)) break;
+                    j++;
+                }
+                out.keep(i, j);
+                i = j;
             }
         }
-        return out.toString();
+        return out.finish();
     }
 
-    private static int copyUntil(String text, int start, String terminator, StringBuilder out) {
+    /** String.isBlank() over a range, without copying the range out. */
+    private static boolean isBlank(String text, int from, int to) {
+        for (int i = from; i < to; ) {
+            int codePoint = text.codePointAt(i);
+            if (!Character.isWhitespace(codePoint)) return false;
+            i += Character.charCount(codePoint);
+        }
+        return true;
+    }
+
+    /**
+     * The last {@code </MPD>} (optionally namespace-prefixed), packed as
+     * {@code start << 32 | end}, or -1. Equivalent to scanning with the
+     * ROOT_END pattern and keeping the last match -- matches cannot
+     * overlap, as the pattern contains no {@code <} after its opener --
+     * but searched backwards from the end, where the root close
+     * normally is, instead of regex-scanning the whole manifest.
+     */
+    private static long lastRootEnd(String text) {
+        int searchFrom = text.length();
+        while (searchFrom >= 0) {
+            int start = text.lastIndexOf("</", searchFrom);
+            if (start < 0) return -1;
+            int end = rootEndAt(text, start);
+            if (end >= 0) return ((long) start << 32) | (end & 0xFFFFFFFFL);
+            searchFrom = start - 1;
+        }
+        return -1;
+    }
+
+    /** End index (exclusive) of a {@code </(?:prefix:)?MPD\s*>} at {@code start}, or -1. */
+    private static int rootEndAt(String text, int start) {
+        int length = text.length();
+        int pos = start + 2;
+        // Optional namespace prefix: [A-Za-z_][\w.-]* then ':'.
+        if (pos < length && isNameStart(text.charAt(pos))) {
+            int j = pos + 1;
+            while (j < length && isNameChar(text.charAt(j))) j++;
+            if (j < length && text.charAt(j) == ':') pos = j + 1;
+        }
+        if (!text.startsWith("MPD", pos)) return -1;
+        pos += 3;
+        while (pos < length && isRegexSpace(text.charAt(pos))) pos++;
+        return pos < length && text.charAt(pos) == '>' ? pos + 1 : -1;
+    }
+
+    private static boolean isNameStart(char c) {
+        return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == '_';
+    }
+
+    /** {@code [\w.-]} with the default (ASCII) {@code \w}. */
+    private static boolean isNameChar(char c) {
+        return isNameStart(c) || c >= '0' && c <= '9' || c == '.' || c == '-';
+    }
+
+    /** The regex {@code \s} set: {@code [ \t\n\x0B\f\r]}. */
+    private static boolean isRegexSpace(char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\u000B' || c == '\f' || c == '\r';
+    }
+
+    /**
+     * Output under construction. Source ranges are accounted strictly
+     * left to right, each either kept verbatim or replaced; until the
+     * first replacement no copy of the text exists at all, and
+     * {@link #finish()} then returns the input itself.
+     */
+    private static final class Out {
+
+        private final String text;
+        private StringBuilder builder;
+
+        Out(String text) {
+            this.text = text;
+        }
+
+        void keep(int from, int to) {
+            if (builder != null) builder.append(text, from, to);
+        }
+
+        void replace(int from, int to, String replacement) {
+            if (builder == null) {
+                builder = new StringBuilder(text.length() + 64);
+                builder.append(text, 0, from);
+            }
+            builder.append(replacement);
+        }
+
+        String finish() {
+            return builder == null ? text : builder.toString();
+        }
+    }
+
+    private static int copyUntil(String text, int start, String terminator) {
         int end = text.indexOf(terminator, start);
-        int stop = end < 0 ? text.length() : end + terminator.length();
-        out.append(text, start, stop);
-        return stop;
+        return end < 0 ? text.length() : end + terminator.length();
     }
 
     /** {@code <!DOCTYPE …>} (an internal subset in {@code […]} may itself contain {@code >}). */
-    private static int copyDeclaration(String text, int start, StringBuilder out) {
+    private static int copyDeclaration(String text, int start) {
         int brackets = 0;
         char quote = 0;
         for (int i = start; i < text.length(); i++) {
@@ -183,39 +308,46 @@ final class DashManifestRepair {
                 quote = c;
             } else if (c == '[') brackets++;
             else if (c == ']' && brackets > 0) brackets--;
-            else if (c == '>' && brackets == 0) {
-                out.append(text, start, i + 1);
-                return i + 1;
-            }
+            else if (c == '>' && brackets == 0) return i + 1;
         }
-        out.append(text, start, text.length());
         return text.length();
     }
 
     /** One tag, repairing {@code &} and stray {@code <} inside quoted attribute values (segment URLs live there). */
-    private static int copyTag(String text, int start, StringBuilder out, Set<String> definedEntities) {
+    private static int copyTag(String text, int start, Out out, Set<String> definedEntities) {
+        int length = text.length();
         char quote = 0;
-        for (int i = start; i < text.length(); i++) {
+        int runStart = start;
+        int i = start;
+        while (i < length) {
             char c = text.charAt(i);
-            if (quote != 0 && c == quote) {
-                quote = 0;
-                out.append(c);
-            } else if (quote != 0 && c == '&') {
-                i = copyAmpersand(text, i, out, definedEntities) - 1;
+            if (quote != 0 && c == '&') {
+                out.keep(runStart, i);
+                i = copyAmpersand(text, i, out, definedEntities);
+                runStart = i;
             } else if (quote != 0 && c == '<') {
-                out.append("&lt;");
-            } else if (quote == 0 && (c == '"' || c == '\'')) {
-                quote = c;
-                out.append(c);
+                out.keep(runStart, i);
+                out.replace(i, i + 1, "&lt;");
+                runStart = ++i;
             } else if (quote == 0 && c == '>') {
-                out.append(c);
+                out.keep(runStart, i + 1);
                 return i + 1;
-            } else if (isXmlChar(c)) {
-                out.append(c);
+            } else if (!isXmlChar(c)) {
+                out.keep(runStart, i);
+                out.replace(i, i + 1, "");
+                runStart = ++i;
+            } else {
+                if (quote != 0) {
+                    if (c == quote) quote = 0;
+                } else if (c == '"' || c == '\'') {
+                    quote = c;
+                }
+                i++;
             }
         }
-        out.append('>'); // the tag was cut off; close it rather than lose the element
-        return text.length();
+        out.keep(runStart, length);
+        out.replace(length, length, ">"); // the tag was cut off; close it rather than lose the element
+        return length;
     }
 
     /**
@@ -225,7 +357,7 @@ final class DashManifestRepair {
      * as {@code &}. HTML entities XML doesn't know ({@code &nbsp;})
      * become their character; unknown names stay literal.
      */
-    private static int copyAmpersand(String text, int start, StringBuilder out, Set<String> definedEntities) {
+    private static int copyAmpersand(String text, int start, Out out, Set<String> definedEntities) {
         // Scan the reference name itself rather than searching for the
         // next ';' in a fixed window: a valid reference may be long
         // (&#0000000038;, &CounterClockwiseContourIntegral;) and entity
@@ -244,29 +376,29 @@ final class DashManifestRepair {
         if (semi >= start + 2 && semi < text.length() && text.charAt(semi) == ';') {
             String name = text.substring(start + 1, semi);
             if (XML_ENTITIES.contains(name) || definedEntities.contains(name)) {
-                out.append(text, start, semi + 1);
+                out.keep(start, semi + 1);
                 return semi + 1;
             }
             if (name.startsWith("#x") || name.startsWith("#X")) {
-                return copyNumeric(parseIntOrNull(name.substring(2), 16), text, start, semi, out);
+                return copyNumeric(parseIntOrNull(name.substring(2), 16), start, semi, out);
             }
             if (name.startsWith("#")) {
-                return copyNumeric(parseIntOrNull(name.substring(1), 10), text, start, semi, out);
+                return copyNumeric(parseIntOrNull(name.substring(1), 10), start, semi, out);
             }
             if (!name.isEmpty() && (Character.isLetter(name.charAt(0)) || name.charAt(0) == '_')) {
                 Integer code = HTML_ENTITIES.get(name);
-                if (code != null) out.append("&#").append(code).append(';');
-                else out.append("&amp;").append(name).append(';');
+                if (code != null) out.replace(start, semi + 1, "&#" + code + ';');
+                else out.replace(start, semi + 1, "&amp;" + name + ';');
                 return semi + 1;
             }
         }
-        out.append("&amp;");
+        out.replace(start, start + 1, "&amp;");
         return start + 1;
     }
 
-    private static int copyNumeric(@Nullable Integer code, String text, int start, int semi, StringBuilder out) {
-        if (code != null && isXmlCodePoint(code)) out.append(text, start, semi + 1);
-        else out.append('\uFFFD'); // &#0; and friends: XML forbids them outright
+    private static int copyNumeric(@Nullable Integer code, int start, int semi, Out out) {
+        if (code != null && isXmlCodePoint(code)) out.keep(start, semi + 1);
+        else out.replace(start, semi + 1, "\uFFFD"); // &#0; and friends: XML forbids them outright
         return semi + 1;
     }
 

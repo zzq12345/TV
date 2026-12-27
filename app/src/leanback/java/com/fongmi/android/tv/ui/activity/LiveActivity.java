@@ -117,6 +117,8 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     private TextView mDisplayOverlay;
     private TextView mDisplayProgressOverlay;
     private Runnable mDisplayRunnable;
+    private Runnable mWarm;
+    private Channel mWarmChannel;
     private boolean mDisplayActive;
 
     public static void start(Context context) {
@@ -182,6 +184,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mR3 = this::hideInfo;
         mR4 = this::hideUI;
         mDisplayRunnable = this::updateDisplayOverlay;
+        mWarm = this::warmNeighborsNow;
         createDisplayOverlay();
         setRecyclerView();
         setVideoView();
@@ -1048,15 +1051,24 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void warmNeighbors(Channel channel) {
-        if (mGroup == null || service() == null) return;
+        // Coalesced through one Runnable (App.post replaces the
+        // pending copy) and delayed past first picture: every zap
+        // used to queue its own pair of neighbour HEAD/TLS warms
+        // 1.5s out, so rapid zapping stacked stale warms that all
+        // fired during the current channel's startup. Only the
+        // last selection's neighbours warm now, 4s after it.
+        mWarmChannel = channel;
+        App.post(mWarm, 4_000);
+    }
+
+    private void warmNeighborsNow() {
+        Channel channel = mWarmChannel;
+        if (channel == null || channel != mChannel || mGroup == null || service() == null) return;
         java.util.List<Channel> channels = mGroup.getChannel();
         int index = channels.indexOf(channel);
         if (index < 0) return;
-        App.post(() -> {
-            if (service() == null) return;
-            if (index > 0) player().warmNeighbor(channels.get(index - 1).getCurrent());
-            if (index + 1 < channels.size()) player().warmNeighbor(channels.get(index + 1).getCurrent());
-        }, 1_500);
+        if (index > 0) player().warmNeighbor(channels.get(index - 1).getCurrent());
+        if (index + 1 < channels.size()) player().warmNeighbor(channels.get(index + 1).getCurrent());
     }
 
     @Override
@@ -1381,7 +1393,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mInput.cancelSeek();
         mClock.release();
         if (isBindingOwner() && isOwner()) Source.get().exit();
-        App.removeCallbacks(mR0, mR1, mR2, mR3, mR4, mDisplayRunnable);
+        App.removeCallbacks(mR0, mR1, mR2, mR3, mR4, mDisplayRunnable, mWarm);
         super.onDestroy();
     }
 }

@@ -109,8 +109,16 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     private final int sessionId = NEXT_SESSION.incrementAndGet();
     private final long openedAtMs = SystemClock.elapsedRealtime();
     private final AudioCaptionBuffer captions = new AudioCaptionBuffer();
+    // Background priority: model load + sherpa decode are the
+    // heaviest CPU work in the app and start with the channel;
+    // at default priority they competed with demux/decode/first
+    // picture on low-end boxes. Captions still keep up (the
+    // recognizer has its own decode threads), playback wins ties.
     private final ExecutorService worker = Executors.newSingleThreadExecutor(task -> {
-        Thread thread = new Thread(task, "Local audio translation");
+        Thread thread = new Thread(() -> {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_BACKGROUND);
+            task.run();
+        }, "Local audio translation");
         thread.setDaemon(true);
         return thread;
     });

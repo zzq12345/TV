@@ -2809,7 +2809,13 @@ public class PlayerManager implements ParseCallback {
                 }
                 if (noPictureTimeout && !nativeNoPictureRetried
                         && (liveTuneStartMs == 0
-                        || SystemClock.elapsedRealtime() - liveTuneStartMs < LIVE_STARTUP_WATCHDOG_MS)) {
+                        // 6s, not the 8s watchdog: a first attempt
+                        // that already burned ~6s (prepare + render
+                        // window) leaves no room for a second native
+                        // prepare inside the tune budget -- it only
+                        // pushed the Exo fallback past ~11s of
+                        // spinner. Earlier failures still retry.
+                        || SystemClock.elapsedRealtime() - liveTuneStartMs < 6_000)) {
                     // Prepared and started, no frame: the
                     // display-plane race a fresh instance fixes.
                     // One retry, same link form, then Exo. A

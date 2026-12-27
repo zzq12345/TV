@@ -42,7 +42,18 @@ public class PreloadSetting {
     }
 
     public static boolean shouldPrewarmDecoder() {
-        return shouldPreloadNextEpisode() && isDecoderPrewarmingEnabled();
+        // The prewarming toggle (default on) used to be ANDed with
+        // next-episode preload (default off), so decoder
+        // prewarming was silently off for everyone who had not
+        // also enabled preload -- the settings switch showed on
+        // while the renderers factory never got the flag, and
+        // every zap/next-episode start paid full MediaCodec
+        // creation serially after track selection. Prewarming only
+        // acts when the preload manager actually preloads an item,
+        // so honouring the toggle alone creates no codec (and no
+        // extra codec instance on low-end boxes) while preload is
+        // off; it just stops the toggle being a no-op.
+        return isDecoderPrewarmingEnabled();
     }
 
     public static int getThreads() {
