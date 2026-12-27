@@ -71,7 +71,7 @@ public final class MediaItemFactory {
     public static MediaItem from(PlaySpec spec) {
         Uri source = spec.getUri();
         Uri uri = IsoUri.withEditionSelection(source, spec.getIsoEdition());
-        MediaItem item = new MediaItem.Builder().setUri(uri)
+        MediaItem.Builder builder = new MediaItem.Builder().setUri(uri)
                 .setTag(spec.getSabr() == null ? spec.getAuth() : spec.getSabr())
                 .setSubtitleConfigurations(buildSubtitleConfigs(spec))
                 .setDrmConfiguration(buildDrmConfig(spec.getDrm()))
@@ -82,9 +82,16 @@ public final class MediaItemFactory {
                 // rewrites HLS media playlists when Setting.isAdblock()
                 // is on (Exo engine only, mpv fetches URLs itself).
                 .setMimeType(spec.getFormat())
-                .setLiveConfiguration(buildLiveConfiguration(spec))
                 .setImageDurationMs(15000)
-                .setMediaId(spec.getKey()).build();
+                .setMediaId(spec.getKey());
+        // Media3 1.11.2 setLiveConfiguration() does not null-check
+        // its argument (it calls liveConfiguration.buildUpon()), and
+        // buildLiveConfiguration returns null for everything except
+        // positively identified HLS live -- so passing null crashed
+        // the first frame of almost every imported live channel.
+        MediaItem.LiveConfiguration liveConfiguration = buildLiveConfiguration(spec);
+        if (liveConfiguration != null) builder.setLiveConfiguration(liveConfiguration);
+        MediaItem item = builder.build();
         return withCmgConfiguration(item);
     }
 
