@@ -393,7 +393,9 @@ public class Channel {
 
     public String getCurrent() {
         if (getUrls().isEmpty()) return "";
-        String url = getUrls().get(getIndex());
+        int index = Math.max(0, Math.min(getIndex(), getUrls().size() - 1));
+        String url = getUrls().get(index);
+        if (url == null) return "";
         return (getDrm() != null) ? url : url.split("\\$")[0];
     }
 

@@ -625,6 +625,7 @@ public class LiveActivity extends PlaybackActivity implements TouchInput.Listene
     }
 
     private void setInfo() {
+        if (mChannel == null) return;
         mBinding.widget.play.setText("");
         mBinding.widget.name.setMaxEms(48);
         mChannel.loadLogo(mBinding.widget.logo);
@@ -744,7 +745,7 @@ public class LiveActivity extends PlaybackActivity implements TouchInput.Listene
 
     @Override
     public void resetPlaybackForError(String msg) {
-        PlaybackReset.afterError(player());
+        if (service() != null) PlaybackReset.afterError(player());
         showError(msg);
     }
 
@@ -774,6 +775,7 @@ public class LiveActivity extends PlaybackActivity implements TouchInput.Listene
 
     @Override
     public void renderLineSelection(Channel channel, boolean show) {
+        if (mChannel == null) mChannel = channel;
         if (show) showInfo();
         else setInfo();
     }

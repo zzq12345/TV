@@ -2108,8 +2108,10 @@ public class PlayerManager implements ParseCallback {
         endSpeedPress();
         boolean preservePreload = episodeTransition && preloadRequest != null;
         preloadRequest = null;
-        if (preservePreload) engine.stopForEpisodeTransition();
-        else engine.stop();
+        if (engine != null) {
+            if (preservePreload) engine.stopForEpisodeTransition();
+            else engine.stop();
+        }
         stopParse();
     }
 
@@ -2270,9 +2272,9 @@ public class PlayerManager implements ParseCallback {
 
     public void resetTrack() {
         invalidateSubtitleTranslationSelection();
-        engine.cancelPendingSubtitleSelection();
+        if (engine != null) engine.cancelPendingSubtitleSelection();
         trackSelectionRestorer.clear();
-        TrackSelectionUtil.resetTrackSelections(player);
+        if (player != null) TrackSelectionUtil.resetTrackSelections(player);
         refreshPreloadAudioSelection();
     }
 
@@ -2973,6 +2975,7 @@ public class PlayerManager implements ParseCallback {
             return false;
         }
         Log.w("TV-Playback", "event=interlaceAutoTunnelingFailed code=" + e.getErrorCodeName() + " retryPlain=true");
+        if (player == null) return false;
         player.prepare();
         watchPreparation(Constant.TIMEOUT_PLAY);
         return true;

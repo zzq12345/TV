@@ -356,7 +356,8 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     private void setPosition() {
         if (mChannel == null) return;
-        mGroup = mChannel.getGroup();
+        if (mChannel.getGroup() != null) mGroup = mChannel.getGroup();
+        if (mGroup == null) return;
         int position = mGroupAdapter.indexOf(mGroup);
         boolean change = mBinding.group.getSelectedPosition() != position;
         if (change) mBinding.group.setSelectedPosition(position);
@@ -905,6 +906,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void setInfo() {
+        if (mChannel == null) return;
         mBinding.widget.play.setText("");
         mBinding.widget.name.setMaxEms(48);
         mChannel.loadLogo(mBinding.widget.logo);
@@ -1021,7 +1023,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     public void resetPlaybackForError(String msg) {
-        PlaybackReset.afterError(player());
+        if (service() != null) PlaybackReset.afterError(player());
         showError(msg);
     }
 
@@ -1065,14 +1067,16 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         Channel channel = mWarmChannel;
         if (channel == null || channel != mChannel || mGroup == null || service() == null) return;
         java.util.List<Channel> channels = mGroup.getChannel();
+        if (channels == null) return;
         int index = channels.indexOf(channel);
         if (index < 0) return;
-        if (index > 0) player().warmNeighbor(channels.get(index - 1).getCurrent());
-        if (index + 1 < channels.size()) player().warmNeighbor(channels.get(index + 1).getCurrent());
+        if (index > 0 && channels.get(index - 1) != null) player().warmNeighbor(channels.get(index - 1).getCurrent());
+        if (index + 1 < channels.size() && channels.get(index + 1) != null) player().warmNeighbor(channels.get(index + 1).getCurrent());
     }
 
     @Override
     public void renderLineSelection(Channel channel, boolean show) {
+        if (mChannel == null) mChannel = channel;
         if (show) showInfo();
         else setInfo();
     }

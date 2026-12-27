@@ -893,7 +893,7 @@ public class PlaybackService extends MediaLibraryService implements MediaLibrary
 
     @Override
     public void onError(String msg) {
-        if (session != null && getBrowsePlayback() != null && player.getPlayer().getPlayerError() == null) session.sendError(new SessionError(SessionError.ERROR_UNKNOWN, msg));
+        if (session != null && getBrowsePlayback() != null && player.getPlayer() != null && player.getPlayer().getPlayerError() == null) session.sendError(new SessionError(SessionError.ERROR_UNKNOWN, msg));
         playerCallbacks.forEach(callback -> callback.onError(msg));
     }
 
