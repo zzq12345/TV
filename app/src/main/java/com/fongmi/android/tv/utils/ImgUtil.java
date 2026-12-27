@@ -82,6 +82,11 @@ public class ImgUtil {
     }
 
     public static void load(String text, String url, ImageView view, boolean vod) {
+        if (view == null) return;
+        try { loadInternal(text, url, view, vod); } catch (Throwable e) { e.printStackTrace(); }
+    }
+
+    private static void loadInternal(String text, String url, ImageView view, boolean vod) {
         view.setScaleType(vod ? CENTER_CROP : FIT_CENTER);
         if (!vod && TextUtils.isEmpty(url)) {
             Glide.with(view).clear(view);

@@ -121,14 +121,15 @@ abstract class BaseConfig {
             e.printStackTrace();
             if (taskId.get() != id) return;
             App.post(() -> {
-                if (taskId.get() == id) callback.error(TextUtils.isEmpty(config.getUrl()) ? "" : Notify.getError(R.string.error_config_get, e));
+                if (taskId.get() == id) callback.error(config == null || TextUtils.isEmpty(config.getUrl()) ? "" : Notify.getError(R.string.error_config_get, e));
             });
         }
         if (taskId.get() == id) postEvent();
     }
 
     private void completeLoad(int id, Config config, Callback callback) {
-        if (config.equals(this.config)) config.update();
+        if (config != null && config.equals(this.config)) config.update();
+        if (config == null) { App.post(() -> { if (taskId.get() == id) callback.error(""); }); return; }
         String notice = config.getNotice();
         App.post(() -> {
             if (taskId.get() != id) return;

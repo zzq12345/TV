@@ -159,7 +159,8 @@ public class Group {
     }
 
     public Channel current() {
-        return getChannel().get(getPosition()).group(this);
+        if (getChannel().isEmpty()) return Channel.create("").group(this);
+        return getChannel().get(Math.max(0, Math.min(getPosition(), getChannel().size() - 1))).group(this);
     }
 
     public Group trans() {

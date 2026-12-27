@@ -424,7 +424,8 @@ public class Channel {
 
     public String getLine() {
         if (getUrls().size() <= 1) return "";
-        String[] sp = getUrls().get(getIndex()).split("\\$");
+        String url = getUrls().get(Math.max(0, Math.min(getIndex(), getUrls().size() - 1)));
+        String[] sp = (url == null ? "" : url).split("\\$");
         if (sp.length > 1 && !sp[1].isEmpty()) return sp[1];
         return ResUtil.getString(R.string.live_line, getIndex() + 1);
     }

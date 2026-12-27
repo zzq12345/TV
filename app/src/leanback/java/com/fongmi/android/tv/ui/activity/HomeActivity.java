@@ -536,7 +536,7 @@ public class HomeActivity extends BaseActivity implements CustomTitleView.Listen
 
     @Override
     public void setConfig(Config config) {
-        if (config.getUrl().startsWith("file")) PermissionUtil.requestFile(this, allGranted -> loadConfig(config));
+        if (config.getUrl() != null && config.getUrl().startsWith("file")) PermissionUtil.requestFile(this, allGranted -> loadConfig(config));
         else loadConfig(config);
     }
 

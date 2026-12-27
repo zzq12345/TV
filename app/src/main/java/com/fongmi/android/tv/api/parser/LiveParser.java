@@ -48,7 +48,7 @@ public class LiveParser {
 
     private static String extract(String line, String... keywords) {
         String[] splits = line.split(" ");
-        for (String split : splits) for (String keyword : keywords) if (split.contains(keyword)) return split.split("=")[1].replace("\"", "");
+        for (String split : splits) for (String keyword : keywords) if (split.contains(keyword)) { String[] kv = split.split("=", 2); return kv.length > 1 ? kv[1].replace("\"", "") : ""; }
         return "";
     }
 
@@ -75,6 +75,7 @@ public class LiveParser {
     }
 
     public static void text(Live live, String text) {
+        if (text == null) text = "";
         if (!live.getGroups().isEmpty()) return;
         if (M3U.matcher(text).find()) m3u(live, text);
         else txt(live, text);
@@ -88,7 +89,9 @@ public class LiveParser {
 
     private static void apply(Live live) {
         int number = 0;
+        live.getGroups().removeIf(group -> group == null);
         for (Group group : live.getGroups()) {
+            group.getChannel().removeIf(channel -> channel == null);
             for (Channel channel : group.trans().getChannel()) {
                 if (channel.getNumber().isEmpty()) channel.setNumber(++number);
                 channel.trans().live(live);
