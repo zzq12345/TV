@@ -120,7 +120,9 @@ public class LivePlaybackController {
     /**
      * Failure learning, line level: a line that timed out on Exo
      * repeatedly (NativeLiveRoute demotion) is skipped on channel
-     * select in favour of the next candidate. Manual line switches
+     * select in favour of the next candidate, and a failed
+     * unproved line yields to a line that already pictured.
+     * Manual line switches
      * do not skip -- the user explicitly picked that line. If every
      * line is demoted the original line is kept (candidates are
      * still tried; demotion only reorders priority).
@@ -129,8 +131,26 @@ public class LivePlaybackController {
         int size = channel.getUrls().size();
         if (size <= 1 || channel.getDrm() != null) return;
         for (int i = 0; i < size - 1; i++) {
-            if (!NativeLiveRoute.isDemoted(channel.getCurrent(), NativeLiveRoute.ENGINE_EXO)) return;
+            if (!NativeLiveRoute.isDemoted(channel.getCurrent(), NativeLiveRoute.ENGINE_EXO)) break;
             channel.switchLine(true);
+        }
+        // Line learning, the positive direction: the current line
+        // is unproved and has failed before, while another line of
+        // this channel already pictured (any engine) -- start on
+        // the proved line instead of re-rolling the failed one.
+        // A proved current line, or an unproved one with no
+        // failure record, keeps the viewer's line order.
+        if (NativeLiveRoute.verifiedEngineForUrl(channel.getCurrent()) != null) return;
+        boolean currentFailed = NativeLiveRoute.hasFailure(channel.getCurrent(), NativeLiveRoute.ENGINE_EXO)
+                || NativeLiveRoute.hasFailure(channel.getCurrent(), NativeLiveRoute.ENGINE_NATIVE);
+        if (!currentFailed) return;
+        for (int i = 0; i < size; i++) {
+            if (i == channel.getIndex()) continue;
+            String url = channel.getUrls().get(i).split("\\$")[0];
+            if (NativeLiveRoute.verifiedEngineForUrl(url) != null) {
+                channel.setIndex(i);
+                return;
+            }
         }
     }
 

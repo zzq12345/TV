@@ -72,7 +72,11 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             thread.setDaemon(true);
             return thread;
         });
-        private static final int PROBE_BYTES = 4096;
+        // The sniff below only ever looks at the first 512 bytes
+        // (text head) / 377 bytes (TS sync); reading the old 4096
+        // before deciding was pure serial wait on dribble-rate
+        // CDNs, and the ranged request asked for bytes nobody read.
+        private static final int PROBE_BYTES = 512;
         private static final long PROBE_TIMEOUT_MS = 2_500;
         private static final long PROBE_FAILURE_TTL_MS = 60_000;
 
@@ -354,19 +358,39 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
             return true;
         }
 
-        /** Bare progressive format token (flv, ts, mp4...) to its mime type. */
+        /**
+         * Bare progressive format token (flv, ts, mp4...) to its mime
+         * type. Every container the progressive extractors / mpv can
+         * open belongs here: a missing token (avi/mpg/wmv/rmvb/3gp/
+         * ogv/f4v/vob and the audio containers before) sent an
+         * already-identified path URL into the serial network probe
+         * -- up to the 2.5s main-thread wait, plus a spent
+         * single-use token on some gateways -- for no information.
+         * The label only has to route to the progressive source;
+         * extractor sniffing still picks the real container parser.
+         */
         @Nullable
         private static String progressiveMimeType(String token) {
             return switch (token) {
-                case "flv" -> "video/x-flv";
+                case "flv", "f4v" -> "video/x-flv";
                 case "ts", "m2ts", "mts" -> MimeTypes.VIDEO_MP2T;
                 case "mp4", "m4v" -> MimeTypes.VIDEO_MP4;
                 case "mkv" -> MimeTypes.VIDEO_MATROSKA;
                 case "webm" -> MimeTypes.VIDEO_WEBM;
                 case "mov" -> "video/quicktime";
+                case "avi", "divx" -> "video/x-msvideo";
+                case "mpg", "mpeg", "m2v", "vob" -> "video/mpeg";
+                case "wmv", "asf" -> "video/x-ms-asf";
+                case "rm", "rmvb" -> "video/vnd.rn-realvideo";
+                case "3gp", "3gpp" -> "video/3gpp";
+                case "ogv" -> "video/ogg";
                 case "mp3" -> MimeTypes.AUDIO_MPEG;
                 case "m4a" -> MimeTypes.AUDIO_MP4;
+                case "mka" -> "audio/x-matroska";
                 case "aac" -> MimeTypes.AUDIO_AAC;
+                case "ogg", "opus" -> "audio/ogg";
+                case "flac" -> "audio/flac";
+                case "wav" -> "audio/wav";
                 default -> null;
             };
         }
@@ -399,8 +423,10 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
         private static boolean hasKnownMediaExtension(@Nullable String path) {
             if (path == null) return false;
             String lower = path.toLowerCase(Locale.ROOT);
-            for (String extension : new String[]{".mp4", ".m4v", ".mkv", ".webm", ".ts", ".flv",
-                    ".mov", ".mp3", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".wav"}) {
+            for (String extension : new String[]{".mp4", ".m4v", ".mkv", ".webm", ".ts", ".m2ts",
+                    ".mts", ".flv", ".f4v", ".mov", ".avi", ".divx", ".mpg", ".mpeg", ".m2v",
+                    ".vob", ".wmv", ".asf", ".rm", ".rmvb", ".3gp", ".3gpp", ".ogv",
+                    ".mp3", ".m4a", ".mka", ".aac", ".ogg", ".opus", ".flac", ".wav"}) {
                 if (lower.endsWith(extension)) return true;
             }
             return false;
@@ -544,6 +570,17 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
                     int result = dataSource.read(buffer, read, buffer.length - read);
                     if (result == C.RESULT_END_OF_INPUT) break;
                     read += result;
+                    // Stop as soon as the head is decisive instead of
+                    // filling all 4096 bytes: a live TS/FLV gateway
+                    // that ignores Range streams endlessly, and at
+                    // low bitrates (or behind a slow-start edge) the
+                    // fill was pure serial wait before prepare could
+                    // start -- the sniff itself needs at most 377
+                    // bytes (TS syncs), 512 for an XML head, and
+                    // under 8 for everything else. Closing early also
+                    // releases the gateway's single connection sooner.
+                    String decisive = sniffDecisive(buffer, read);
+                    if (decisive != null) return decisive.isEmpty() ? null : decisive;
                 }
                 return sniffMimeType(buffer, read);
             } catch (IOException | RuntimeException e) {
@@ -601,10 +638,45 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
                 // and playback fails for every such site.
                 case "video/mp4", "video/x-matroska", "video/webm",
                         "video/mp2t", "video/x-flv", "video/quicktime",
+                        "video/x-msvideo", "video/mpeg", "video/x-ms-asf",
+                        "video/x-ms-wmv", "video/vnd.rn-realvideo",
+                        "video/3gpp", "video/ogg",
                         "audio/mpeg", "audio/mp4", "audio/aac",
-                        "audio/ogg", "audio/flac" -> type;
+                        "audio/ogg", "audio/opus", "audio/flac",
+                        "audio/wav", "audio/x-wav", "audio/x-matroska" -> type;
                 default -> null;
             };
+        }
+
+        /**
+         * Incremental sniff verdict for a partially filled probe
+         * buffer: a mime type when decisive, "" when decisively
+         * unknown (no type sniffMimeType recognises can still
+         * match), or null when more bytes could change the answer.
+         * The recognisable heads are exhaustive: FLV/ID3 (3 bytes),
+         * EBML (4), ftyp (8), #EXTM3U/#EXT-X- (7), an XML head
+         * carrying &lt;MPD within the 512-byte scan window, and
+         * MPEG-TS sync bytes at 0/188/376. Anything else is
+         * unknown at 8 bytes instead of after a 4096-byte fill.
+         */
+        @Nullable
+        private static String sniffDecisive(byte[] buffer, int length) {
+            String sniffed = sniffMimeType(buffer, length);
+            if (sniffed != null) return sniffed;
+            if (length < 8) return null;
+            // RIFF form type (AVI / WAVE) sits at bytes 8-11.
+            if (length < 12 && buffer[0] == 'R' && buffer[1] == 'I'
+                    && buffer[2] == 'F' && buffer[3] == 'F') return null;
+            if (buffer[0] == 0x47 && length <= 376
+                    && (length <= 188 || buffer[188] == 0x47)) return null;
+            String head = new String(buffer, 0, Math.min(length, 512),
+                    java.nio.charset.StandardCharsets.UTF_8);
+            String trimmed = head.stripLeading().replaceFirst("^\\uFEFF", "").stripLeading();
+            if (trimmed.isEmpty()) return length < 512 ? null : "";
+            char first = trimmed.charAt(0);
+            if (first == '<') return length < 512 ? null : "";
+            if (first == '#') return trimmed.length() < 7 ? null : "";
+            return "";
         }
 
         @Nullable
@@ -636,6 +708,53 @@ public final class ContentTypeResolvingMediaSource extends WrappingMediaSource {
                 return "video/x-flv";
             }
             if (length >= 3 && buffer[0] == 'I' && buffer[1] == 'D' && buffer[2] == '3') {
+                return MimeTypes.AUDIO_MPEG;
+            }
+            // Extension-less VOD containers beyond the original set:
+            // without a signature the probe answered "unknown" and
+            // the item fell through unlabelled (still progressive,
+            // so playable, but any HLS/DASH mislabel upstream then
+            // had nothing to correct it). All heads are <= 12 bytes,
+            // inside sniffDecisive's exhaustive list (RIFF waits for
+            // its form type there).
+            if (length >= 4 && buffer[0] == 'O' && buffer[1] == 'g'
+                    && buffer[2] == 'g' && buffer[3] == 'S') {
+                return "audio/ogg";
+            }
+            if (length >= 4 && buffer[0] == 'f' && buffer[1] == 'L'
+                    && buffer[2] == 'a' && buffer[3] == 'C') {
+                return "audio/flac";
+            }
+            if (length >= 12 && buffer[0] == 'R' && buffer[1] == 'I'
+                    && buffer[2] == 'F' && buffer[3] == 'F') {
+                if (buffer[8] == 'A' && buffer[9] == 'V' && buffer[10] == 'I') {
+                    return "video/x-msvideo";
+                }
+                if (buffer[8] == 'W' && buffer[9] == 'A' && buffer[10] == 'V'
+                        && buffer[11] == 'E') {
+                    return "audio/wav";
+                }
+            }
+            if (length >= 4 && (buffer[0] & 0xFF) == 0x30 && (buffer[1] & 0xFF) == 0x26
+                    && (buffer[2] & 0xFF) == 0xB2 && (buffer[3] & 0xFF) == 0x75) {
+                return "video/x-ms-asf";
+            }
+            if (length >= 4 && buffer[0] == '.' && buffer[1] == 'R'
+                    && buffer[2] == 'M' && buffer[3] == 'F') {
+                return "video/vnd.rn-realvideo";
+            }
+            if (length >= 4 && buffer[0] == 0 && buffer[1] == 0
+                    && buffer[2] == 1 && (buffer[3] & 0xFF) == 0xBA) {
+                return "video/mpeg";
+            }
+            if (length >= 2 && (buffer[0] & 0xFF) == 0xFF
+                    && ((buffer[1] & 0xF6) == 0xF0)) {
+                // ADTS sync (FFF1/FFF9); checked before the MP3
+                // frame sync below, which shares the FFF prefix.
+                return MimeTypes.AUDIO_AAC;
+            }
+            if (length >= 2 && (buffer[0] & 0xFF) == 0xFF
+                    && (buffer[1] & 0xE0) == 0xE0) {
                 return MimeTypes.AUDIO_MPEG;
             }
             return null;

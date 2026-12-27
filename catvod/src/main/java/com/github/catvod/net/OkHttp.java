@@ -129,7 +129,13 @@ public class OkHttp {
         Dispatcher dispatcher = new Dispatcher();
         dispatcher.setMaxRequests(64);
         dispatcher.setMaxRequestsPerHost(10);
+        // Idle pool above the default 5: current manifest/segment
+        // hosts, danmaku on this client, and the two warmed
+        // neighbour origins (raw host + last CDN edge) already
+        // exceed 5 distinct origins, so the warmed connection was
+        // evicted before the zap it was warmed for.
         return get().player = isolatedBuilder()
+                .connectionPool(new ConnectionPool(12, 5, TimeUnit.MINUTES))
                 .dispatcher(dispatcher)
                 .connectTimeout(8, TimeUnit.SECONDS)
                 .readTimeout(20, TimeUnit.SECONDS)
@@ -358,6 +364,11 @@ public class OkHttp {
         ResponseInterceptor response = responseInterceptor();
         X509TrustManager trustManager = trustAllCertificates();
         return new OkHttpClient.Builder()
+                // Default pool keeps only 5 idle connections; the
+                // shared client serves API, EPG and (via Glide)
+                // posters/logos from many hosts, so idle TLS
+                // connections were constantly evicted and re-handshaken.
+                .connectionPool(new ConnectionPool(16, 5, TimeUnit.MINUTES))
                 .addInterceptor(requestInterceptor())
                 .addInterceptor(authInterceptor())
                 .addInterceptor(new ProxyRedirectInterceptor(selector))

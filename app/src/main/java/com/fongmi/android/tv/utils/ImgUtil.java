@@ -108,7 +108,11 @@ public class ImgUtil {
 
     private static void loadImage(String text, String url, ImageView view, boolean vod) {
         try {
-            RequestBuilder<Drawable> builder = Glide.with(view).load(getUrl(url)).listener(getListener(text, url, view, vod));
+            // Channel logos (vod=false) load in bursts when the
+            // channel panel opens, right as a zap is starting;
+            // keep them behind poster/normal work in Glide's queue
+            // so they do not compete with first picture.
+            RequestBuilder<Drawable> builder = Glide.with(view).load(getUrl(url)).priority(vod ? com.bumptech.glide.Priority.NORMAL : com.bumptech.glide.Priority.LOW).listener(getListener(text, url, view, vod));
             if (vod) builder.centerCrop().into(view);
             else builder.fitCenter().into(view);
         } catch (Throwable e) {

@@ -106,6 +106,10 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
         this.effect.setPlayer(player);
         LogSession.get().addListener(logListener);
         updateEventLogger();
+        // Overlap first-start disk/SSL setup with the detail and
+        // playerContent waits instead of paying it serially inside
+        // the first createMediaSource on the main thread.
+        ExoMediaSourceFactory.warmUpAsync();
     }
 
     private void updateEventLogger() {
@@ -380,6 +384,7 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
         containerRetries = 0;
         recoveryAttempts = 0;
         session.setFastFailLive(spec.isFastFailLive());
+        session.setFastRetryVod(spec.isFastRetryVod());
         cancelPendingSubtitleSelection();
         MediaItem item = MediaItemFactory.from(spec);
         MediaSource source = navigation.prepareMediaSource(App.get(),
@@ -387,7 +392,16 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
         if (source == null) return false;
         effect.clearAudioEffect();
         session.nextPreload().setPlaybackSource(source, startPositionMs, spec.getEnding(), !IsoDiscPreparation.isIso(item));
-        preload.start(player, item);
+        // Plain live never disk-preloads: the downloader would open
+        // a second connection to the same live URL in parallel with
+        // playback (spending single-connection/token gateways and
+        // competing for bandwidth at zap time), and a progressive
+        // TS/FLV live stream has no end for it to reach -- it would
+        // download alongside the picture indefinitely. VOD preload
+        // is unchanged; MPD/DRM/SABR live keep the old behaviour
+        // (isFastFailLive excludes them).
+        if (spec.isFastFailLive()) preload.stop();
+        else preload.start(player, item);
         return true;
     }
 

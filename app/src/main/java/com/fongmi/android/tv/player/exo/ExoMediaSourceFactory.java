@@ -58,6 +58,7 @@ import com.fongmi.android.tv.utils.UrlUtil;
 import com.github.catvod.net.OkHttp;
 import com.github.catvod.utils.Auth;
 import com.github.catvod.utils.Path;
+import com.github.catvod.utils.Task;
 import com.github.catvod.utils.UriUtil;
 
 import java.io.File;
@@ -196,6 +197,29 @@ public class ExoMediaSourceFactory implements MediaSource.Factory {
         Call.Factory client = OkHttp.player(auth);
         Call.Factory calls = request -> track.apply(client.newCall(request));
         return createCachedDataSourceFactory(createUpstreamDataSourceFactory(headers, calls), getCache(), PlaybackCacheKey.create(headers, auth));
+    }
+
+    /**
+     * Build the shared disk cache and the player OkHttp client off
+     * the main thread, ahead of the first start. Both are lazy
+     * singletons otherwise first touched inside createMediaSource
+     * on the main thread (SimpleCache scans its directory and
+     * opens its SQLite database; the client builds its SSL
+     * context), serially delaying the first prepare of the
+     * process on low-end boxes. Called from engine construction,
+     * which precedes the detail/playerContent network waits, so
+     * the work overlaps them. Failure is ignored: the lazy path
+     * retries on first real use, exactly as before.
+     */
+    static void warmUpAsync() {
+        Task.execute(() -> {
+            try {
+                getCache();
+                OkHttp.player();
+            } catch (RuntimeException ignored) {
+                // Warm-up only; first playback builds them lazily.
+            }
+        });
     }
 
     public static synchronized Cache getCache() {

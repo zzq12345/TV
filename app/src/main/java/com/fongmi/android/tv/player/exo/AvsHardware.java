@@ -432,7 +432,14 @@ final class AvsHardware {
             @Nullable String mimeType,
             List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> infos) {
         if (!isAvsMime(mimeType) || infos == null) return infos;
-        if (mimeType.toLowerCase(Locale.ROOT).contains("avs2")) {
+        String mime = mimeType.toLowerCase(Locale.ROOT);
+        // AVS3 was missing here: chooseMime already excluded
+        // MStar for both kinds, but a canonical/vendor avs3 label
+        // still reached this selector with the MStar component in
+        // the list -- and a preferred-decoder name could move it
+        // to the front -- opening the HAL that crashes
+        // mediaserver. The guard covers AVS2 and AVS3 alike.
+        if (mime.contains("avs2") || mime.contains("avs3")) {
             List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> safe = new ArrayList<>();
             for (androidx.media3.exoplayer.mediacodec.MediaCodecInfo info : infos) {
                 String name = info.name.toLowerCase(Locale.ROOT);
@@ -440,7 +447,7 @@ final class AvsHardware {
                 // MS_MFC_AVSDec_Init (owner capture 2026-12-26); never open
                 // it. System-player route is not in this engine.
                 if (name.startsWith("omx.ms.") || name.startsWith("c2.ms.")) {
-                    Log.w(TAG, "AVS2: MStar decoder " + info.name + " skipped (HAL crashes mediaserver)");
+                    Log.w(TAG, "AVS2/AVS3: MStar decoder " + info.name + " skipped (HAL crashes mediaserver)");
                     continue;
                 }
                 safe.add(info);

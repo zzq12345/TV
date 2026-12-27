@@ -123,7 +123,12 @@ public class EpgParser {
         File download = File.createTempFile("epg-", ".download", Path.epg());
         File xml = null;
         try {
-            Download.create(url, download).get();
+            // Single connection: the default splits files >=4MB
+            // into up to 4 parallel range downloads, and a full
+            // XMLTV fetch runs alongside channel startup -- four
+            // aggressive flows competing with first picture for a
+            // guide nobody is blocked on. One flow is plenty.
+            Download.create(url, download).threads(1).get();
             checkInterrupted();
             File source = download;
             if (isGzip(download)) {

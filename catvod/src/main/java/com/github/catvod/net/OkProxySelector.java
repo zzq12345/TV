@@ -28,6 +28,12 @@ public class OkProxySelector extends ProxySelector {
 
     public synchronized void addAll(List<Proxy> items) {
         if (items.isEmpty()) return;
+        // clear() nulls the default Authenticator (SOCKS proxy
+        // credentials go through it, unlike HTTP 407 which OkHttp
+        // handles itself); without restoring it here, proxy auth
+        // stayed broken for the rest of the process after the
+        // first config clear/reload cycle.
+        Authenticator.setDefault(new ProxyAuthenticator(this));
         items.forEach(Proxy::init);
         proxy.addAll(items);
         proxy.sort(null);

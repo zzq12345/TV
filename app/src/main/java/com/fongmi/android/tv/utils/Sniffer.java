@@ -25,7 +25,15 @@ public class Sniffer {
 
     public static final Pattern CLICKER = Pattern.compile("\\[a=cr:(\\{.*?\\})\\/](.*?)\\[\\/a]");
     public static final Pattern AI_PUSH = Pattern.compile("(https?|ftp|thunder|magnet|ed2k|video|webview|push):\\S+", Pattern.CASE_INSENSITIVE);
-    public static final Pattern SNIFFER = Pattern.compile("https?://[^\\s]{12,}\\.(?:m3u8|mp4|mkv|flv|mp3|m4a|aac|mpd)|https?://.*?video/tos[^\\s]*|rtmp:[^\\s]+");
+    // Every container the engines can open directly must be listed
+    // here: a missing extension (webm/ts/mov/avi/... before) made
+    // type 0/1/2 sites send a plain direct file through the parse
+    // job instead of playing it, and made the web-parse sniffer
+    // ignore the very resource it was waiting for until the parse
+    // timeout. Order matters where one token prefixes another
+    // (m2ts/mts before ts, mpeg before mpg is not required since the
+    // dot anchors the token, but keep the longer forms first).
+    public static final Pattern SNIFFER = Pattern.compile("https?://[^\\s]{12,}\\.(?:m3u8|m3u|mp4|m4v|mkv|webm|flv|m2ts|mts|ts|mov|avi|mpeg|mpg|m2v|wmv|asf|rmvb|rm|3gpp|3gp|ogv|f4v|vob|divx|mp3|m4a|mka|aac|ogg|opus|flac|wav|mpd)|https?://.*?video/tos[^\\s]*|rtmps?:[^\\s]+|rtsps?:[^\\s]+");
 
     public static String getUrl(String text) {
         if (Source.isPush(text) || "video".equals(UriUtil.scheme(text)) || UrlUtil.isWebView(text) || Json.isObj(text)) return text;

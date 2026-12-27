@@ -134,6 +134,10 @@ final class ExoPlayerSession {
         loadErrorPolicy.fastFailLive = fastFailLive;
     }
 
+    void setFastRetryVod(boolean fastRetryVod) {
+        loadErrorPolicy.fastRetryVod = fastRetryVod;
+    }
+
     DecoderManager decoderManager() {
         return decoderManager;
     }
@@ -318,6 +322,12 @@ final class ExoPlayerSession {
      * DRM, SABR and VOD retry behaviour, and the N1 MPD path must
      * not change. Those keep the stock policy exactly, fatal
      * errors (C.TIME_UNSET) included.
+     *
+     * Plain VOD (PlaySpec.isFastRetryVod, same MPD/DRM/SABR
+     * exclusion) gets the delay cap only: the stock escalating
+     * backoff between first-load retries is serial spinner time
+     * at VOD start, while the retry count stays stock so a
+     * transient segment failure keeps its recovery chances.
      */
     private static final class FastRetryLoadErrorHandlingPolicy extends DefaultLoadErrorHandlingPolicy {
 
@@ -326,6 +336,7 @@ final class ExoPlayerSession {
         // Written on the playback thread when a media item is set,
         // read on loader threads when a load fails.
         volatile boolean fastFailLive;
+        volatile boolean fastRetryVod;
 
         @Override
         public int getMinimumLoadableRetryCount(int dataType) {
@@ -335,7 +346,7 @@ final class ExoPlayerSession {
         @Override
         public long getRetryDelayMsFor(@NonNull LoadErrorHandlingPolicy.LoadErrorInfo info) {
             long delay = super.getRetryDelayMsFor(info);
-            if (!fastFailLive || delay == C.TIME_UNSET) return delay;
+            if ((!fastFailLive && !fastRetryVod) || delay == C.TIME_UNSET) return delay;
             return Math.min(delay, MAX_RETRY_DELAY_MS);
         }
     }

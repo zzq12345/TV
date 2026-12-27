@@ -16,6 +16,7 @@ import androidx.media3.common.Format;
 import androidx.media3.common.MediaChapter;
 import androidx.media3.common.MediaEdition;
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.MediaMetadata;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.PlaybackPreparationTimeout;
@@ -172,6 +173,15 @@ public class PlayerManager implements ParseCallback {
     private boolean nativeActive;
     private long nativeAttempt;
     @Nullable private String nativeTriedUrl;
+    // Native attempt order for this tune: an rtp2http channel
+    // tries its restored multicast group and its unicast form
+    // (pictured form first); every other channel has one attempt.
+    // A no-picture verdict (prepared, no frame) earns one
+    // fresh-instance retry of the same attempt -- the
+    // display-plane race -- before the Exo fallback.
+    private java.util.List<String> nativeAttemptUrls = java.util.List.of();
+    private int nativeAttemptIndex;
+    private boolean nativeNoPictureRetried;
     private long danmakuTimeOffsetMs;
 
     private long pendingStartPositionMs;
@@ -1424,6 +1434,10 @@ public class PlayerManager implements ParseCallback {
      * original text.
      */
     private void attemptAutoLocalSpeech() {
+        // Native owns the channel: its audio never reaches the
+        // Exo renderer the speech capture taps, so auto-start
+        // would only poll, fail and mark the channel suppressed.
+        if (nativeActive) return;
         if (player == null || engine == null || spec == null) return;
         if (player.getPlaybackState() != Player.STATE_READY || !player.getPlayWhenReady()) {
             // Not ready yet (bindPlayerView / play() can fire before
@@ -2456,12 +2470,70 @@ public class PlayerManager implements ParseCallback {
      * by the MStar guard) must never overwrite native learning, or
      * the next zap would stay on Exo with no picture.
      */
-    private void learnExoRendered() {
+    private void learnPublicRendered() {
         if (nativeActive || !isFastFailLive()) return;
         Format format = selectedVideoFormat();
         if (format == null) return;
-        if (NativeLiveRoute.isAvs2Or3(format.label, format.sampleMimeType, format.codecs)) return;
-        NativeLiveRoute.learnRendered(spec, NativeLiveRoute.ENGINE_EXO);
+        if (NativeLiveRoute.isAvs2Or3(format.label, format.sampleMimeType, format.codecs)) {
+            // Exo picturing AVS2/AVS3 is not learned as exo: on
+            // MStar the track was rejected and the frame is not
+            // the AVS picture. mpv actually picturing it is a
+            // verified engine route -- learn it, so later zaps
+            // stay on mpv instead of cutting to native.
+            if (isMpvEngine()) NativeLiveRoute.learnRendered(spec, NativeLiveRoute.ENGINE_MPV, renderedForm());
+            return;
+        }
+        NativeLiveRoute.learnRendered(spec,
+                isMpvEngine() ? NativeLiveRoute.ENGINE_MPV : NativeLiveRoute.ENGINE_EXO,
+                renderedForm());
+    }
+
+    /**
+     * Container form that actually rendered, from the current
+     * item's mime type (the content-type resolver labels its copy
+     * of the item, so an extension-less gateway that probed as
+     * HLS/FLV/TS reports that here even though its URL derives
+     * only "http-other"). Null when the mime says nothing
+     * decisive; the derived form is learned instead.
+     */
+    @Nullable
+    private String renderedForm() {
+        MediaItem item = player == null ? null : player.getCurrentMediaItem();
+        String mime = item == null || item.localConfiguration == null
+                ? null : item.localConfiguration.mimeType;
+        if (mime == null) return null;
+        return switch (mime.split(";", 2)[0].trim().toLowerCase(java.util.Locale.ROOT)) {
+            case MimeTypes.APPLICATION_M3U8 -> "http-hls";
+            case "video/x-flv" -> "http-flv";
+            case MimeTypes.VIDEO_MP2T -> "http-ts";
+            default -> null;
+        };
+    }
+
+    /**
+     * Label an unlabelled plain-live item with its learned form
+     * before engine/native routing, so the content-type resolver
+     * never probes a channel that already rendered once: the
+     * probe is a synchronous extra GET (main thread waits up to
+     * 2.5s, then the delegate re-fetches the same URL) on every
+     * first tune after a restart or token change, and it spends
+     * the single connection/token some gateways allow. A learned
+     * HLS/FLV label also keeps the channel out of the native
+     * route, which extension-less HLS/FLV previously slipped
+     * into. Plain live only (isFastFailLive excludes MPD/DRM/
+     * SABR) and only when no format was declared; a stale label
+     * is recovered by the engine's container retry and relearned
+     * on the next rendered frame.
+     */
+    private void applyLearnedLiveForm() {
+        if (!isFastFailLive() || spec.getFormat() != null) return;
+        String form = NativeLiveRoute.verifiedForm(spec);
+        if (form == null) return;
+        spec.setFormat(switch (form) {
+            case "http-hls" -> MimeTypes.APPLICATION_M3U8;
+            case "http-flv" -> "video/x-flv";
+            default -> MimeTypes.VIDEO_MP2T;
+        });
     }
 
     private void ensureEngine(PlaySpec spec) {
@@ -2609,6 +2681,7 @@ public class PlayerManager implements ParseCallback {
         boolean newContent = newMedia && (current == null || !TextUtils.equals(current.mediaId, spec.getKey()));
         boolean playWhenReady = player.getPlayWhenReady();
         AudioEpisodeTranslation episode = audioEpisodeTranslation;
+        if (newMedia) applyLearnedLiveForm();
         ensureEngine(spec.checkUa());
         if (newMedia) {
             audioEpisodeTranslation = episode;
@@ -2639,8 +2712,16 @@ public class PlayerManager implements ParseCallback {
      * Live TS/AVS2 zap: system player (firmware private decode)
      * first, silent Exo fallback on failure/no picture. The native
      * instance and surface are kept across zaps (park on switch).
+     * Direct entry (proved native / whitelist / raw multicast
+     * incl. rtp2http) needs no demux; unknown channels stay
+     * codec-first on Exo and only the identified switch below
+     * cuts them over.
      */
     private boolean startNativeLive(long startPositionMs) {
+        return startNativeLive(startPositionMs, false);
+    }
+
+    private boolean startNativeLive(long startPositionMs, boolean identifiedSwitch) {
         if (!PlayerSetting.isNativeLive()) return false;
         // Catchup/timeshift must not enter the native route: the
         // system player has no start position / RTSP clock range
@@ -2648,19 +2729,54 @@ public class PlayerManager implements ParseCallback {
         // the requested programme. Plain live starts unset.
         if (spec == null || startPositionMs != C.TIME_UNSET || timeshift.isActive()
                 || spec.getRtspRange() != null) return false;
-        if (!NativeLiveRoute.eligible(spec) || boundPlayerView == null) return false;
-        // Codec first: unknown channels play on Exo immediately and
-        // only switch here once AVS2/AVS3 is identified (learned
-        // channels and rtp/udp/rtsp go native directly).
-        if (!NativeLiveRoute.isLearnedAvs(spec) && !NativeLiveRoute.nativeFirstWithoutProbe(spec)) return false;
+        if (boundPlayerView == null) return false;
+        if (identifiedSwitch) {
+            // Fresh demux evidence outranks demotion (which only
+            // removes direct-first privilege); the failure
+            // cooldown still blocks an immediate bounce back into
+            // a system player that just failed twice.
+            if (!NativeLiveRoute.eligible(spec) || !NativeLiveRoute.cooldownAllows(spec)) return false;
+        } else if (!NativeLiveRoute.directNative(spec)) {
+            return false;
+        }
         nativeTriedUrl = spec.getUrl();
         if (!nativeLive.attach(boundPlayerView)) return false;
         nativeActive = true;
-        long attempt = ++nativeAttempt;
-        boolean playWhenReady = player.getPlayWhenReady();
+        nativeNoPictureRetried = false;
+        nativeAttemptUrls = nativeAttemptUrls(spec);
+        nativeAttemptIndex = 0;
         player.stop();
         callback.onNativeStateChanged(Player.STATE_BUFFERING);
-        nativeLive.start(App.get(), spec.getUrl(), spec.getHeaders(), playWhenReady, new NativeLivePlayer.Callback() {
+        startNativeAttempt();
+        return true;
+    }
+
+    /**
+     * Attempt order for this tune. An rtp2http/udpxy link tries
+     * the restored multicast group and the unicast form, pictured
+     * form first (group first when unlearned: the firmware
+     * pictures the raw group where the unicast can come up
+     * audio-only); the other form is the second attempt before
+     * any Exo fallback. Every other channel: its own URL once.
+     */
+    private java.util.List<String> nativeAttemptUrls(PlaySpec spec) {
+        String group = NativeLiveRoute.originalMulticast(spec.getUrl());
+        if (group == null) return java.util.List.of(spec.getUrl());
+        return "native-unicast".equals(NativeLiveRoute.picturedNativeForm(spec))
+                ? java.util.List.of(spec.getUrl(), group)
+                : java.util.List.of(group, spec.getUrl());
+    }
+
+    private void startNativeAttempt() {
+        long attempt = ++nativeAttempt;
+        String attemptUrl = nativeAttemptUrls.get(nativeAttemptIndex);
+        boolean playWhenReady = player.getPlayWhenReady();
+        // HTTP headers belong to the unicast form only; handing
+        // them to a raw rtp/udp group is meaningless and some
+        // firmware extractors reject the data source for it.
+        java.util.Map<String, String> headers = attemptUrl.startsWith("http://")
+                || attemptUrl.startsWith("https://") ? spec.getHeaders() : null;
+        nativeLive.start(App.get(), attemptUrl, headers, playWhenReady, new NativeLivePlayer.Callback() {
             @Override
             public void onRenderingStart() {
                 if (attempt != nativeAttempt || !nativeActive) return;
@@ -2670,20 +2786,42 @@ public class PlayerManager implements ParseCallback {
                 startupDeadlineMs = 0;
                 firstFrameRendered = true;
                 metricsFirstFrame(true);
-                NativeLiveRoute.learnRendered(spec, NativeLiveRoute.ENGINE_NATIVE);
+                String group = NativeLiveRoute.originalMulticast(spec.getUrl());
+                NativeLiveRoute.learnRendered(spec, NativeLiveRoute.ENGINE_NATIVE,
+                        group == null ? null : attemptUrl.equals(group) ? "native-group" : "native-unicast");
                 startupTimeout.cancel();
                 refreshAttempted = false;
                 callback.onNativeStateChanged(Player.STATE_READY);
             }
 
             @Override
-            public void onFailure(boolean serverDied) {
+            public void onFailure(boolean serverDied, boolean noPictureTimeout) {
                 if (attempt != nativeAttempt || !nativeActive) return;
-                nativeActive = false;
                 // NativeLivePlayer already released its instance and
                 // connection before this callback; only then does
-                // the Exo fallback open its own (single-connection
-                // accounts never see both at once).
+                // the next attempt / Exo fallback open its own
+                // (single-connection accounts never see both).
+                if (!serverDied && nativeAttemptIndex + 1 < nativeAttemptUrls.size()) {
+                    nativeAttemptIndex++;
+                    Log.w("NativeLive", "native attempt failed, trying the other link form");
+                    startNativeAttempt();
+                    return;
+                }
+                if (noPictureTimeout && !nativeNoPictureRetried
+                        && (liveTuneStartMs == 0
+                        || SystemClock.elapsedRealtime() - liveTuneStartMs < LIVE_STARTUP_WATCHDOG_MS)) {
+                    // Prepared and started, no frame: the
+                    // display-plane race a fresh instance fixes.
+                    // One retry, same link form, then Exo. A
+                    // prepare timeout or error earns none -- a
+                    // retry would only repeat it and double the
+                    // spinner (short-failure定案).
+                    nativeNoPictureRetried = true;
+                    Log.w("NativeLive", "no picture, one fresh-instance native retry");
+                    startNativeAttempt();
+                    return;
+                }
+                nativeActive = false;
                 NativeLiveRoute.learnFailure(spec, NativeLiveRoute.ENGINE_NATIVE);
                 Log.w("NativeLive", "falling back to Exo, no error card");
                 // Inherit the user's play intent: a channel paused
@@ -2693,13 +2831,16 @@ public class PlayerManager implements ParseCallback {
                 watchPreparation(startupTimeoutMs);
             }
         });
-        return true;
     }
 
     /** Demuxer identified AVS2/AVS3: learn the channel and switch
      * to the system player at once. Non-AVS stays on Exo. */
     private boolean maybeSwitchToNativeForAvs(Tracks tracks) {
         if (nativeActive || spec == null || !PlayerSetting.isNativeLive()) return false;
+        // mpv already proved it pictures this channel (AVS2/AVS3
+        // included): the verified engine route wins over the
+        // identification switch.
+        if (NativeLiveRoute.ENGINE_MPV.equals(NativeLiveRoute.verifiedEngine(spec))) return false;
         if (!NativeLiveRoute.eligible(spec)) return false;
         if (spec.getUrl() != null && spec.getUrl().equals(nativeTriedUrl)) return false;
         for (Tracks.Group group : tracks.getGroups()) {
@@ -2709,7 +2850,7 @@ public class PlayerManager implements ParseCallback {
                 if (NativeLiveRoute.isAvs2Or3(format.label, format.sampleMimeType, format.codecs)) {
                     NativeLiveRoute.learnAvs(spec);
                     Log.i("TV-Playback", "event=avsIdentifiedSwitchNative tuneElapsedMs=" + (liveTuneStartMs == 0 ? -1 : SystemClock.elapsedRealtime() - liveTuneStartMs));
-                    return startNativeLive(C.TIME_UNSET);
+                    return startNativeLive(C.TIME_UNSET, true);
                 }
             }
         }
@@ -3226,11 +3367,15 @@ public class PlayerManager implements ParseCallback {
             // Learn only on an actual picture, not on READY: a
             // READY-but-black attempt must count as failure, not
             // clear the failure table as a success.
-            learnExoRendered();
+            learnPublicRendered();
         }
 
         @Override
         public void onTracksChanged(@NonNull Tracks tracks) {
+            // Native owns the channel; the stopped Exo player's
+            // stale track events must not restore selections or
+            // restart translation against a dead renderer.
+            if (nativeActive) return;
             if (tracks.isEmpty()) return;
             metricsStage(true, false);
             if (maybeSwitchToNativeForAvs(tracks)) return;
@@ -3267,6 +3412,14 @@ public class PlayerManager implements ParseCallback {
 
         @Override
         public void onPlayerError(@NonNull PlaybackException e) {
+            // Native owns the channel: a stale async error from
+            // the Exo load it replaced must not switch lines or
+            // raise an error card over the native picture. The
+            // native failure path is the only recovery here.
+            if (nativeActive) {
+                Log.w("TV-Playback", "event=staleExoErrorIgnoredWhileNative code=" + e.getErrorCodeName());
+                return;
+            }
             // Live error recovery refreshes or falls back to another
             // line; carry translation over instead of dropping it.
             if (isLiveTranslationContext()) captureLiveTranslationCarry();

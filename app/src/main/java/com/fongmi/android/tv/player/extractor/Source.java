@@ -120,26 +120,52 @@ public class Source {
     public void parse(Vod vod) throws Exception {
         begin();
         try (ExecutorService executor = Executors.newCachedThreadPool()) {
+            // Expand every flag's deferred episodes concurrently.
+            // The old loop invokeAll'd one flag at a time, so a
+            // detail page with several magnet/playlist lines paid
+            // each line's expansion serially (up to the 30s timeout
+            // per flag) before the first episode could play, even
+            // though the lines are independent. Submission order
+            // and per-flag episode order are unchanged; one shared
+            // 30s deadline replaces the per-flag ones.
+            List<Flag> flags = vod.getFlags();
+            List<List<Callable<List<Episode>>>> callables = new ArrayList<>(flags.size());
+            List<List<Future<List<Episode>>>> futures = new ArrayList<>(flags.size());
+            for (Flag flag : flags) {
+                List<Callable<List<Episode>>> items = new ArrayList<>();
+                Iterator<Episode> iterator = flag.getEpisodes().iterator();
+                while (iterator.hasNext()) addCallable(iterator, items);
+                callables.add(items);
+                List<Future<List<Episode>>> submitted = new ArrayList<>(items.size());
+                for (Callable<List<Episode>> item : items) submitted.add(executor.submit(item));
+                futures.add(submitted);
+            }
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
             ExecutionException missing = null;
-            for (Flag flag : vod.getFlags()) {
-                ExecutionException failure = parseEpisodes(flag, executor);
+            for (int f = 0; f < flags.size(); f++) {
+                ExecutionException failure = collectEpisodes(flags.get(f), callables.get(f), futures.get(f), deadline);
                 if (missing == null) missing = failure;
             }
-            if (missing != null && Flag.firstWithEpisodes(vod.getFlags()) == null) throw missing;
+            if (missing != null && Flag.firstWithEpisodes(flags) == null) throw missing;
         } finally {
             end();
         }
     }
 
-    private ExecutionException parseEpisodes(Flag flag, ExecutorService executor) throws InterruptedException, ExecutionException {
-        List<Callable<List<Episode>>> items = new ArrayList<>();
-        Iterator<Episode> iterator = flag.getEpisodes().iterator();
-        while (iterator.hasNext()) addCallable(iterator, items);
-        List<Future<List<Episode>>> results = executor.invokeAll(items, 30, TimeUnit.SECONDS);
+    private ExecutionException collectEpisodes(Flag flag, List<Callable<List<Episode>>> items, List<Future<List<Episode>>> results, long deadline) throws InterruptedException, ExecutionException {
         ExecutionException missing = null;
         for (int i = 0; i < results.size(); i++) {
             try {
-                flag.getEpisodes().addAll(results.get(i).get());
+                long remaining = deadline - System.nanoTime();
+                // Past the shared deadline an unfinished expansion
+                // is cancelled and reported like the old invokeAll
+                // timeout (CancellationException from get()).
+                if (remaining <= 0 && !results.get(i).isDone()) results.get(i).cancel(true);
+                flag.getEpisodes().addAll(remaining <= 0 ? results.get(i).get()
+                        : results.get(i).get(remaining, TimeUnit.NANOSECONDS));
+            } catch (java.util.concurrent.TimeoutException e) {
+                results.get(i).cancel(true);
+                throw new CancellationException("Episode expansion timed out");
             } catch (ExecutionException e) {
                 if (!isMissingNewPipe(items.get(i), e)) throw e;
                 flag.markMissingNewPipe();

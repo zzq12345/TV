@@ -22,7 +22,10 @@ import java.util.Map;
  * MediaCodec cannot safely open. Instance is reused across zaps
  * (reset, not release), the surface is kept attached (park), stale
  * attempts are cancelled by session, and success is judged only by
- * rendering-start; no picture in time falls back to Exo.
+ * rendering-start; no picture in time falls back to Exo. After the
+ * picture, a completion or a long buffering stall is also a
+ * failure (the channel ended or wedged) instead of sitting black
+ * forever with every timer already cancelled.
  */
 public final class NativeLivePlayer {
 
@@ -34,11 +37,21 @@ public final class NativeLivePlayer {
     // fallback opens its connection.
     private static final long RENDER_TIMEOUT_MS = 2_000;
     private static final long PREPARE_TIMEOUT_MS = 5_000;
+    // Mid-stream stall budget once pictured, matching the Exo
+    // live rebuffer watchdog: buffering longer than this is a
+    // wedged channel, not a slow segment.
+    private static final long STALL_TIMEOUT_MS = 15_000;
 
     public interface Callback {
         void onRenderingStart();
 
-        void onFailure(boolean serverDied);
+        /**
+         * @param noPictureTimeout prepared and started but no
+         *        frame rendered in time -- the display-plane race
+         *        a fresh instance can fix, unlike a prepare
+         *        timeout or an error, which a retry only repeats.
+         */
+        void onFailure(boolean serverDied, boolean noPictureTimeout);
     }
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -48,6 +61,39 @@ public final class NativeLivePlayer {
     private int session;
     private boolean rendering;
     private boolean prepared;
+    private boolean buffering;
+    @Nullable private Runnable prepareTimeout;
+    @Nullable private Runnable renderTimeout;
+    @Nullable private Runnable stallTimeout;
+    // The surface can be destroyed and recreated under the same
+    // holder (background/PiP/activity recreate): without the
+    // callback the player kept rendering into the dead surface
+    // and re-attach with the same holder never re-bound it.
+    private final SurfaceHolder.Callback surfaceCallback = new SurfaceHolder.Callback() {
+        @Override
+        public void surfaceCreated(SurfaceHolder surfaceHolder) {
+            if (surfaceHolder == holder && player != null) {
+                try {
+                    player.setDisplay(holder);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+
+        @Override
+        public void surfaceChanged(SurfaceHolder surfaceHolder, int format, int width, int height) {
+        }
+
+        @Override
+        public void surfaceDestroyed(SurfaceHolder surfaceHolder) {
+            if (surfaceHolder == holder && player != null) {
+                try {
+                    player.setDisplay(null);
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    };
     // Desired play state, independent of rendering: a pause that
     // lands while the system player is still preparing (remote
     // pause, activity onStop) used to be dropped -- pause() only
@@ -69,6 +115,7 @@ public final class NativeLivePlayer {
 
     /** Detach the surface (view unbound/destroyed); playback state is kept. */
     public void detach() {
+        if (holder != null) holder.removeCallback(surfaceCallback);
         holder = null;
         if (player != null) {
             try {
@@ -85,13 +132,17 @@ public final class NativeLivePlayer {
         SurfaceHolder next = surfaceView.getHolder();
         if (next == null) return false;
         if (next != holder) {
+            if (holder != null) holder.removeCallback(surfaceCallback);
             holder = next;
+            holder.addCallback(surfaceCallback);
             holder.setSizeFromLayout();
-            if (player != null) {
-                try {
-                    player.setDisplay(holder);
-                } catch (Exception ignored) {
-                }
+        }
+        // Re-bind even for the same holder: its surface may have
+        // been destroyed and recreated since the last attach.
+        if (player != null) {
+            try {
+                player.setDisplay(holder);
+            } catch (Exception ignored) {
             }
         }
         View shutter = playerView.findViewById(androidx.media3.ui.R.id.exo_shutter);
@@ -103,6 +154,7 @@ public final class NativeLivePlayer {
         int current = ++session;
         rendering = false;
         prepared = false;
+        buffering = false;
         this.playWhenReady = playWhenReady;
         this.callback = callback;
         cancelTimeouts();
@@ -139,15 +191,28 @@ public final class NativeLivePlayer {
                 if (current != session) return false;
                 if (what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
                     rendering = true;
+                    buffering = false;
                     cancelTimeouts();
                     Log.i(TAG, "system native player is showing the picture");
                     Callback cb = this.callback;
                     if (cb != null) cb.onRenderingStart();
+                } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                    buffering = true;
+                    if (rendering && playWhenReady) armStallTimeout(current);
+                } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END) {
+                    buffering = false;
+                    cancelStallTimeout();
                 }
                 return false;
             });
+            mp.setOnCompletionListener(p -> {
+                // A live channel that completes has ended: hand it
+                // to the fallback/error path instead of a frozen
+                // last frame with no watchdog left.
+                if (current == session && (rendering || prepared)) fail(current, false, false);
+            });
             mp.setOnErrorListener((p, what, extra) -> {
-                if (current == session) fail(current, what == MediaPlayer.MEDIA_ERROR_SERVER_DIED);
+                if (current == session) fail(current, what == MediaPlayer.MEDIA_ERROR_SERVER_DIED, false);
                 return true;
             });
             mp.setOnVideoSizeChangedListener((p, w, h) -> {
@@ -164,7 +229,7 @@ public final class NativeLivePlayer {
             armPrepareTimeout(current);
         } catch (Exception e) {
             Log.w(TAG, "native start failed: " + e.getMessage());
-            fail(current, false);
+            fail(current, false, false);
         }
     }
 
@@ -173,36 +238,52 @@ public final class NativeLivePlayer {
             p.start();
             return true;
         } catch (Exception e) {
-            fail(current, false);
+            fail(current, false, false);
             return false;
         }
     }
 
     private void armPrepareTimeout(int current) {
-        handler.postDelayed(() -> {
+        cancelPrepareTimeout();
+        prepareTimeout = () -> {
             if (current != session || rendering || prepared) return;
             // Paused while preparing: not a failure. play() re-arms.
-            if (playWhenReady) fail(current, false);
-        }, PREPARE_TIMEOUT_MS);
+            if (playWhenReady) fail(current, false, false);
+        };
+        handler.postDelayed(prepareTimeout, PREPARE_TIMEOUT_MS);
     }
 
     private void armRenderTimeout(int current) {
-        handler.postDelayed(() -> {
-            if (current == session && !rendering && playWhenReady) fail(current, false);
-        }, RENDER_TIMEOUT_MS);
+        cancelRenderTimeout();
+        renderTimeout = () -> {
+            if (current == session && !rendering && playWhenReady) fail(current, false, true);
+        };
+        handler.postDelayed(renderTimeout, RENDER_TIMEOUT_MS);
     }
 
-    private void fail(int current, boolean serverDied) {
+    private void armStallTimeout(int current) {
+        cancelStallTimeout();
+        stallTimeout = () -> {
+            if (current == session && rendering && buffering && playWhenReady) {
+                Log.w(TAG, "native stall: buffering past " + STALL_TIMEOUT_MS + "ms, falling back");
+                fail(current, false, false);
+            }
+        };
+        handler.postDelayed(stallTimeout, STALL_TIMEOUT_MS);
+    }
+
+    private void fail(int current, boolean serverDied, boolean noPictureTimeout) {
         if (current != session) return;
         session++;
         rendering = false;
         prepared = false;
+        buffering = false;
         cancelTimeouts();
         // Failure path releases: the next attempt is a fresh instance.
         releasePlayer();
         Callback cb = callback;
         callback = null;
-        if (cb != null) cb.onFailure(serverDied);
+        if (cb != null) cb.onFailure(serverDied, noPictureTimeout);
     }
 
     /** Zap: cancel the old attempt, keep instance + surface parked. */
@@ -210,6 +291,7 @@ public final class NativeLivePlayer {
         session++;
         rendering = false;
         prepared = false;
+        buffering = false;
         callback = null;
         cancelTimeouts();
         if (player != null) {
@@ -240,6 +322,8 @@ public final class NativeLivePlayer {
                     player.start();
                 } catch (Exception ignored) {
                 }
+                // Resuming into a stall pause() disarmed: re-arm.
+                if (buffering) armStallTimeout(session);
             }
             return;
         }
@@ -255,9 +339,11 @@ public final class NativeLivePlayer {
         session++;
         rendering = false;
         prepared = false;
+        buffering = false;
         callback = null;
         cancelTimeouts();
         releasePlayer();
+        if (holder != null) holder.removeCallback(surfaceCallback);
         holder = null;
     }
 
@@ -280,7 +366,24 @@ public final class NativeLivePlayer {
         player = null;
     }
 
+    private void cancelPrepareTimeout() {
+        if (prepareTimeout != null) handler.removeCallbacks(prepareTimeout);
+        prepareTimeout = null;
+    }
+
+    private void cancelRenderTimeout() {
+        if (renderTimeout != null) handler.removeCallbacks(renderTimeout);
+        renderTimeout = null;
+    }
+
+    private void cancelStallTimeout() {
+        if (stallTimeout != null) handler.removeCallbacks(stallTimeout);
+        stallTimeout = null;
+    }
+
     private void cancelTimeouts() {
-        handler.removeCallbacksAndMessages(null);
+        cancelPrepareTimeout();
+        cancelRenderTimeout();
+        cancelStallTimeout();
     }
 }

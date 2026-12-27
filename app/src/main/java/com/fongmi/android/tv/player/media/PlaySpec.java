@@ -270,6 +270,30 @@ public class PlaySpec {
         return !path.substring(0, cut).toLowerCase(Locale.ROOT).endsWith(".mpd");
     }
 
+    /**
+     * VOD counterpart for load-retry delay only: a plain VOD item
+     * (HLS/progressive, any container) whose first manifest/segment
+     * load fails transiently should retry after at most 1s instead
+     * of the stock escalating backoff, which is pure spinner time
+     * at start. Retry count stays stock (a VOD source has no next
+     * line waiting the way live does, so recovery chances are not
+     * cut). DASH/MPD, DRM and SABR are excluded exactly as in
+     * {@link #isFastFailLive()} -- their retry behaviour, and the
+     * N1 MPD path in particular, must not change.
+     */
+    public boolean isFastRetryVod() {
+        if (live || getDrm() != null || sabr != null) return false;
+        if (MimeTypes.APPLICATION_MPD.equals(getFormat())) return false;
+        if (url == null) return false;
+        String path = url;
+        int cut = path.length();
+        int query = path.indexOf('?');
+        if (query >= 0) cut = Math.min(cut, query);
+        int fragment = path.indexOf('#');
+        if (fragment >= 0) cut = Math.min(cut, fragment);
+        return !path.substring(0, cut).toLowerCase(Locale.ROOT).endsWith(".mpd");
+    }
+
     public Drm getDrm() {
         return timeshiftDrm == null ? drm : timeshiftDrm;
     }
