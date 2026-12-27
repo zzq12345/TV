@@ -44,7 +44,9 @@ public class LivePlaybackState {
 
     void setChannel(Channel channel) {
         this.channel = channel;
-        this.group = channel != null ? channel.getGroup() : group;
+        // Never let a channel without a back-reference wipe the known
+        // group; next/previous-channel navigation depends on it.
+        if (channel != null && channel.getGroup() != null) this.group = channel.getGroup();
     }
 
     @Nullable

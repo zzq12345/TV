@@ -94,7 +94,12 @@ public class LiveParser {
             group.getChannel().removeIf(channel -> channel == null);
             for (Channel channel : group.trans().getChannel()) {
                 if (channel.getNumber().isEmpty()) channel.setNumber(++number);
-                channel.trans().live(live);
+                // Back-reference: every imported channel must know its
+                // owning group. Previously only Group.current() and the
+                // click handler set it, so channels reached any other
+                // way (adapter list, keep restore, number input) had a
+                // null group and keep-saving / group navigation broke.
+                channel.group(group).trans().live(live);
             }
         }
     }

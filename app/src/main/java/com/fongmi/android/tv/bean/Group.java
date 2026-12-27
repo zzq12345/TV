@@ -44,7 +44,16 @@ public class Group {
     public static List<Group> arrayFrom(String str) {
         Type listType = TypeToken.getParameterized(List.class, Group.class).getType();
         List<Group> items = App.gson().fromJson(str, listType);
-        return items == null ? Collections.emptyList() : items;
+        if (items == null) return Collections.emptyList();
+        // Gson fills fields reflectively, so the channel -> group
+        // back-reference is never set for JSON imports; bind it here.
+        for (Group group : items) if (group != null) group.bindChannels();
+        return items;
+    }
+
+    /** Point every contained channel back at this group. */
+    public void bindChannels() {
+        for (Channel item : getChannel()) if (item != null) item.group(this);
     }
 
     public static Group create() {
@@ -72,6 +81,10 @@ public class Group {
 
     public void setChannel(List<Channel> channel) {
         this.channel = channel;
+        // Keep the back-reference consistent, but never overwrite an
+        // existing owning group (e.g. keep-group copies keep pointing
+        // at their original group so keep-position restore works).
+        if (channel != null) for (Channel item : channel) if (item != null && item.getGroup() == null) item.group(this);
     }
 
     public String getName() {
@@ -147,14 +160,23 @@ public class Group {
 
     public void add(Channel channel) {
         Channel exist = getChannel().stream().filter(item -> item.equals(channel)).findFirst().orElse(null);
-        if (exist != null) exist.getUrls().addAll(channel.getUrls());
-        else getChannel().add(Channel.create(channel));
+        if (exist != null) {
+            exist.getUrls().addAll(channel.getUrls());
+            if (exist.getGroup() == null) exist.group(this);
+        } else {
+            // copy() preserves the source channel's owning group; only
+            // bind to this group when the source had none. This keeps
+            // keep-group entries pointing at their original group.
+            Channel copy = Channel.create(channel);
+            if (copy.getGroup() == null) copy.group(this);
+            getChannel().add(copy);
+        }
     }
 
     public Channel find(Channel channel) {
         Channel exist = getChannel().stream().filter(item -> item.equals(channel)).findFirst().orElse(null);
-        if (exist != null) return exist;
-        getChannel().add(channel);
+        if (exist != null) return exist.group(this);
+        getChannel().add(channel.group(this));
         return channel;
     }
 

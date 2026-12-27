@@ -479,6 +479,7 @@ public class Channel {
         epg = item.getEpg();
         epgFromLive = item.epgFromLive;
         auth = item.auth;
+        group = item.group;
         setUa(item.getUa());
         return this;
     }

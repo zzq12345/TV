@@ -345,6 +345,7 @@ public class Live {
     }
 
     public Live keep(Channel channel) {
+        if (channel == null || channel.getGroup() == null) return this;
         setKeep(channel.getGroup().getName() + AppDatabase.SYMBOL + channel.getName() + AppDatabase.SYMBOL + channel.getCurrent());
         return this;
     }
