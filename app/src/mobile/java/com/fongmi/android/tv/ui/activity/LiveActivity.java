@@ -333,10 +333,8 @@ public class LiveActivity extends PlaybackActivity implements TouchInput.Listene
 
     private void setPosition() {
         if (mChannel == null) return;
-        if (mChannel.getGroup() != null) mGroup = mChannel.getGroup();
-        if (mGroup == null) return;
+        mGroup = mChannel.getGroup();
         int position = mGroupAdapter.indexOf(mGroup);
-        if (position < 0) return;
         boolean change = mGroupAdapter.getPosition() != position;
         if (change) mGroupAdapter.setSelected(position);
         if (change) mChannelAdapter.addAll(mGroup.getChannel());
@@ -465,7 +463,7 @@ public class LiveActivity extends PlaybackActivity implements TouchInput.Listene
     }
 
     private boolean openEpg(Channel item) {
-        if (mChannel == null || item == null || !mChannel.equals(item) || mChannel.getGroup() == null || !mChannel.getGroup().equals(mGroup)) return false;
+        if (mChannel == null || !mChannel.equals(item) || !mChannel.getGroup().equals(mGroup)) return false;
         Epg epg = mChannel.getGuide(getZoneId());
         if (epg.getList().isEmpty()) return false;
         EpgData selected = mLive.getGuideSelection(epg.getCurrent());
@@ -598,7 +596,7 @@ public class LiveActivity extends PlaybackActivity implements TouchInput.Listene
 
     @Override
     public boolean onLongClick(Channel item) {
-        if (item == null || mGroup == null || mGroup.isHidden() || mGroupAdapter.getItemCount() == 0) return false;
+        if (mGroup.isHidden()) return false;
         boolean exist = Keep.exist(item.getName());
         Notify.show(exist ? R.string.keep_del : R.string.keep_add);
         if (exist) delKeep(item);
@@ -627,7 +625,6 @@ public class LiveActivity extends PlaybackActivity implements TouchInput.Listene
     }
 
     private void setInfo() {
-        if (mChannel == null) return;
         mBinding.widget.play.setText("");
         mBinding.widget.name.setMaxEms(48);
         mChannel.loadLogo(mBinding.widget.logo);
@@ -747,7 +744,7 @@ public class LiveActivity extends PlaybackActivity implements TouchInput.Listene
 
     @Override
     public void resetPlaybackForError(String msg) {
-        if (service() != null) PlaybackReset.afterError(player());
+        PlaybackReset.afterError(player());
         showError(msg);
     }
 
@@ -777,7 +774,6 @@ public class LiveActivity extends PlaybackActivity implements TouchInput.Listene
 
     @Override
     public void renderLineSelection(Channel channel, boolean show) {
-        if (mChannel == null) mChannel = channel;
         if (show) showInfo();
         else setInfo();
     }
@@ -976,10 +972,11 @@ public class LiveActivity extends PlaybackActivity implements TouchInput.Listene
 
     @Override
     public void setLive(Live item) {
-        if (item == null || isFinishing() || isDestroyed()) return;
         if (item.isSelected()) item.getGroups().clear();
         LiveConfig.get().setHome(item);
-        if (service() != null) { player().reset(); player().clear(); player().stop(); }
+        player().reset();
+        player().clear();
+        player().stop();
         resetAdapter();
         hideControl();
         mLive.reset();

@@ -194,7 +194,7 @@ public class LiveConfig extends BaseConfig {
     }
 
     public void setKeep(Channel channel) {
-        if (home != null && channel != null && channel.getGroup() != null && !channel.getGroup().isHidden()) home.keep(channel).save();
+        if (home != null && !channel.getGroup().isHidden()) home.keep(channel).save();
     }
 
     public void applyKeepsToGroups(List<Group> items) {

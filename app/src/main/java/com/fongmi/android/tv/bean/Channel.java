@@ -393,9 +393,7 @@ public class Channel {
 
     public String getCurrent() {
         if (getUrls().isEmpty()) return "";
-        int index = Math.max(0, Math.min(getIndex(), getUrls().size() - 1));
-        String url = getUrls().get(index);
-        if (url == null) return "";
+        String url = getUrls().get(getIndex());
         return (getDrm() != null) ? url : url.split("\\$")[0];
     }
 
@@ -424,8 +422,7 @@ public class Channel {
 
     public String getLine() {
         if (getUrls().size() <= 1) return "";
-        String url = getUrls().get(Math.max(0, Math.min(getIndex(), getUrls().size() - 1)));
-        String[] sp = (url == null ? "" : url).split("\\$");
+        String[] sp = getUrls().get(getIndex()).split("\\$");
         if (sp.length > 1 && !sp[1].isEmpty()) return sp[1];
         return ResUtil.getString(R.string.live_line, getIndex() + 1);
     }
@@ -479,7 +476,6 @@ public class Channel {
         epg = item.getEpg();
         epgFromLive = item.epgFromLive;
         auth = item.auth;
-        group = item.group;
         setUa(item.getUa());
         return this;
     }

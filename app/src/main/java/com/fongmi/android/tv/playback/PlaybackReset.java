@@ -10,7 +10,6 @@ public final class PlaybackReset {
     }
 
     public static void afterError(PlayerManager player, boolean resetTracks) {
-        if (player == null) return;
         if (resetTracks) {
             Track.delete(player.getKey());
             player.resetTrack();

@@ -120,7 +120,7 @@ public final class FileChooser {
         try {
             Uri file = resolveFileUri(uri);
             App.post(() -> callback.accept(file));
-        } catch (Exception e) {
+        } catch (IOException | SecurityException | IllegalArgumentException e) {
             App.post(() -> {
                 Notify.show(Notify.getError(R.string.error_file_open, e));
                 onFailure.run();

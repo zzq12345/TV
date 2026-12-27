@@ -51,7 +51,7 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.ViewHold
 
     private void updateSelection(int position, Channel selected) {
         Channel item = mItems.get(position);
-        boolean shouldSelect = selected != null && selected.equals(item);
+        boolean shouldSelect = selected.equals(item);
         if (item.isSelected() == shouldSelect) return;
         item.setSelected(shouldSelect);
         notifyItemChanged(position, Boolean.TRUE);

@@ -127,7 +127,7 @@ public class SettingActivity extends BaseActivity implements ConfigListener, Sit
 
     @Override
     public void setConfig(Config config) {
-        if (config.getUrl() != null && config.getUrl().startsWith("file")) PermissionUtil.requestFile(this, allGranted -> load(config));
+        if (config.getUrl().startsWith("file")) PermissionUtil.requestFile(this, allGranted -> load(config));
         else load(config);
     }
 

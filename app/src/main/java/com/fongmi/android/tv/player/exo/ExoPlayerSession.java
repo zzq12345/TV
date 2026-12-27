@@ -227,7 +227,7 @@ final class ExoPlayerSession {
     }
 
     private void applyTunneling(boolean enabled) {
-        for (DecodeTrackSelector selector : new ArrayList<>(trackSelectors)) if (selector != null) selector.setParameters(selector.buildUponParameters().setTunnelingEnabled(enabled));
+        for (DecodeTrackSelector selector : trackSelectors) selector.setParameters(selector.buildUponParameters().setTunnelingEnabled(enabled));
     }
 
     private boolean isTunnelingEnabled() {
