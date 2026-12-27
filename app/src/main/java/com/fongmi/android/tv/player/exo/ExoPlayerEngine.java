@@ -187,6 +187,19 @@ public class ExoPlayerEngine implements PlayerEngine, AnalyticsListener {
         session.setTunnelingEnabled(enabled);
     }
 
+    /**
+     * Auto tunneling for a confidently interlaced live channel
+     * (hardware deinterlace). Playback-scoped: does not persist
+     * the user's manual tunneling preference.
+     */
+    public void setAutoTunneling(boolean enabled) {
+        session.setAutoTunneling(enabled);
+    }
+
+    public boolean isAutoTunneling() {
+        return session.isAutoTunneling();
+    }
+
     public boolean canRetryAfterTunnelingChange(@Nullable PlaybackException error, boolean enabled) {
         // Degraded: DecoderManager shim has no
         // canRetryAfterTunnelingChange; a decoder-class error is the

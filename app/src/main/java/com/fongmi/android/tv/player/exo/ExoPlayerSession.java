@@ -81,6 +81,13 @@ final class ExoPlayerSession {
     // the shim has no setTunnelingEnabled, so every created track
     // selector is tracked here and updated directly (5.9.3 flow).
     private final List<DecodeTrackSelector> trackSelectors = new ArrayList<>(2);
+    // Auto tunneling for a confidently interlaced live channel
+    // (InterlaceDetector): hardware deinterlace via the tunneled
+    // decoder path, for this playback only. Never written to
+    // OutputSetting -- the user's manual tunneling preference is
+    // untouched and returns as soon as the channel is not
+    // interlaced. Effective tunneling is manual OR auto.
+    private boolean autoTunneling;
     private boolean audioPassThrough;
     private @DolbyVisionOutputPolicy.Mode int dolbyVisionOutputPolicy;
     private final boolean decoderPrewarmingEnabled;
@@ -173,7 +180,7 @@ final class ExoPlayerSession {
     }
 
     boolean hasPlaybackSettingsChanged() {
-        boolean outputChanged = isTunnelingEnabled() != OutputSetting.isTunnelingEnabled() || audioPassThrough != OutputSetting.isAudioPassThrough() || dolbyVisionOutputPolicy != OutputSetting.getDolbyVisionOutputPolicy();
+        boolean outputChanged = isTunnelingEnabled() != effectiveTunneling() || audioPassThrough != OutputSetting.isAudioPassThrough() || dolbyVisionOutputPolicy != OutputSetting.getDolbyVisionOutputPolicy();
         return outputChanged || getConfiguredMotionFps() != OutputSetting.getMotionFps();
     }
 
@@ -197,6 +204,29 @@ final class ExoPlayerSession {
     }
 
     void setTunnelingEnabled(boolean enabled) {
+        // Manual toggle: the caller persists OutputSetting; the
+        // selector follows the effective (manual OR auto) state so
+        // turning manual off mid-interlaced-channel does not drop
+        // hardware deinterlace until the channel changes.
+        applyTunneling(enabled || autoTunneling);
+    }
+
+    /** Auto (interlace-detected) tunneling; see autoTunneling. */
+    void setAutoTunneling(boolean enabled) {
+        if (autoTunneling == enabled) return;
+        autoTunneling = enabled;
+        applyTunneling(effectiveTunneling());
+    }
+
+    boolean isAutoTunneling() {
+        return autoTunneling;
+    }
+
+    private boolean effectiveTunneling() {
+        return OutputSetting.isTunnelingEnabled() || autoTunneling;
+    }
+
+    private void applyTunneling(boolean enabled) {
         for (DecodeTrackSelector selector : trackSelectors) selector.setParameters(selector.buildUponParameters().setTunnelingEnabled(enabled));
     }
 
@@ -211,7 +241,7 @@ final class ExoPlayerSession {
         // Upstream applies the initial tunneling state through
         // DecoderManager; here it is set on each selector directly
         // (ExoUtil no longer sets it during configuration).
-        selector.setParameters(selector.buildUponParameters().setTunnelingEnabled(OutputSetting.isTunnelingEnabled()));
+        selector.setParameters(selector.buildUponParameters().setTunnelingEnabled(effectiveTunneling()));
         trackSelectors.add(selector);
         return selector;
     }

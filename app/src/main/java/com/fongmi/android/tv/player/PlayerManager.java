@@ -1,5 +1,7 @@
 package com.fongmi.android.tv.player;
 
+import android.media.MediaCodecInfo;
+import android.media.MediaCodecList;
 import android.net.Uri;
 import android.os.SystemClock;
 import android.text.TextUtils;
@@ -228,6 +230,23 @@ public class PlayerManager implements ParseCallback {
     // silent refresh, then the normal error path (next line).
     private boolean firstFrameRendered;
     private long firstFrameAttempt;
+    // Interlace identification (plain live only): idet-style vote
+    // over bitstream flags/labels/shape, reset per channel. A
+    // confident interlaced verdict enables hardware deinterlace --
+    // Exo auto tunneling (never persisted over the user's manual
+    // preference), system-native already deinterlaces in firmware,
+    // mpv has no deinterlace API on the old AAR (log only).
+    // UNDETERMINED enables nothing. MPD/DRM/SABR/VOD/timeshift
+    // never enter (isFastFailLive gate, same as the other live
+    // fast paths; the MPD repair gate is untouched).
+    private final InterlaceDetector interlaceDetector = new InterlaceDetector();
+    @Nullable private String interlaceKey;
+    @Nullable private InterlaceDetector.Verdict interlaceVerdict;
+    // Channels where auto tunneling already failed with a decoder
+    // error this session: never re-arm it for them (URL hashes
+    // only, capped, nothing persisted).
+    private final java.util.Set<Integer> autoTunnelFailed = new java.util.HashSet<>();
+    private static final java.util.Map<String, Boolean> TUNNELED_DECODER_CACHE = new java.util.HashMap<>();
     @Nullable private String firstFrameRefreshUrl;
     // StartupMetrics (plain live only, log-only, no URL/token):
     // per-tune stage timings so a slow zap can be attributed from
@@ -2841,6 +2860,124 @@ public class PlayerManager implements ParseCallback {
 
     /** Demuxer identified AVS2/AVS3: learn the channel and switch
      * to the system player at once. Non-AVS stays on Exo. */
+    /**
+     * Feed the selected video track to the interlace detector and
+     * act on a confident verdict. Plain live only; native-routed
+     * channels never reach here (onTracksChanged returns while
+     * native owns the channel, and the firmware deinterlaces).
+     */
+    private void observeInterlace() {
+        if (!isFastFailLive() || nativeActive) {
+            // Leaving plain live (VOD/MPD/DRM/timeshift): auto
+            // tunneling must not leak into that playback.
+            if (engine instanceof ExoPlayerEngine exo && exo.isAutoTunneling()) exo.setAutoTunneling(false);
+            return;
+        }
+        String key = spec.getKey() + "|" + spec.getUrl();
+        if (!key.equals(interlaceKey)) {
+            interlaceKey = key;
+            interlaceVerdict = null;
+            interlaceDetector.reset();
+            if (engine instanceof ExoPlayerEngine exo && exo.isAutoTunneling()) exo.setAutoTunneling(false);
+        }
+        Format format = selectedVideoFormat();
+        if (format == null) return;
+        String label = format.label;
+        MediaMetadata metadata = spec.getMetadata();
+        if (metadata != null && metadata.title != null) label = (label == null ? "" : label + " ") + metadata.title;
+        interlaceDetector.observe(format.sampleMimeType, format.codecs, format.initializationData,
+                label, format.width, format.height, format.frameRate);
+        InterlaceDetector.Verdict verdict = interlaceDetector.verdict();
+        if (verdict != interlaceVerdict) {
+            interlaceVerdict = verdict;
+            Log.i("TV-Playback", "event=interlace " + interlaceDetector.summary()
+                    + " mime=" + format.sampleMimeType + " size=" + format.width + "x" + format.height
+                    + " frameRate=" + format.frameRate + " engine=" + getEngine());
+        }
+        if (!(engine instanceof ExoPlayerEngine exo)) {
+            // mpv: the old AAR exposes no deinterlace/hwdec property
+            // API, so the verdict is logged only and mpv's own hwdec
+            // behaviour is left exactly as configured.
+            return;
+        }
+        boolean wantAuto = interlaceDetector.isInterlaced()
+                && OutputSetting.getRender() == OutputSetting.RENDER_SURFACE
+                && !OutputSetting.isTunnelingEnabled()
+                && !autoTunnelFailed.contains(key.hashCode())
+                && hasTunneledDecoder(format.sampleMimeType);
+        if (wantAuto != exo.isAutoTunneling()) {
+            exo.setAutoTunneling(wantAuto);
+            Log.i("TV-Playback", "event=interlaceAutoTunneling enabled=" + wantAuto);
+        }
+    }
+
+    /** Whether this box registers a tunneled decoder for the mime. */
+    private static boolean hasTunneledDecoder(@Nullable String mime) {
+        if (mime == null) return false;
+        synchronized (TUNNELED_DECODER_CACHE) {
+            Boolean cached = TUNNELED_DECODER_CACHE.get(mime);
+            if (cached != null) return cached;
+            boolean found = false;
+            try {
+                for (MediaCodecInfo info : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                    if (info.isEncoder()) continue;
+                    for (String supported : info.getSupportedTypes()) {
+                        if (!supported.equalsIgnoreCase(mime)) continue;
+                        if (info.getCapabilitiesForType(supported)
+                                .isFeatureSupported(MediaCodecInfo.CodecCapabilities.FEATURE_TunneledPlayback)) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    if (found) break;
+                }
+            } catch (Exception ignored) {
+                // Unknown capability: do not auto-enable tunneling.
+                found = false;
+            }
+            TUNNELED_DECODER_CACHE.put(mime, found);
+            return found;
+        }
+    }
+
+    /**
+     * Auto tunneling must never cost a channel its picture: a
+     * decoder-class error while it is armed (and before any frame
+     * rendered) disarms it for this channel and re-prepares once
+     * on the plain path. Returns true when the error is consumed.
+     */
+    private boolean recoverFromAutoTunnelError(PlaybackException e) {
+        if (!(engine instanceof ExoPlayerEngine exo) || !exo.isAutoTunneling()) return false;
+        if (!isFastFailLive()) return false;
+        switch (e.errorCode) {
+            case PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                    PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FAILED,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                    PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES -> {
+            }
+            default -> {
+                return false;
+            }
+        }
+        exo.setAutoTunneling(false);
+        if (interlaceKey != null) {
+            if (autoTunnelFailed.size() >= 512) autoTunnelFailed.clear();
+            autoTunnelFailed.add(interlaceKey.hashCode());
+        }
+        // After a rendered frame the normal error path owns
+        // recovery (refresh/next line); disarming + remembering
+        // the channel is enough, and the error is not consumed.
+        if (firstFrameRendered) {
+            Log.w("TV-Playback", "event=interlaceAutoTunnelingFailed code=" + e.getErrorCodeName() + " retryPlain=false");
+            return false;
+        }
+        Log.w("TV-Playback", "event=interlaceAutoTunnelingFailed code=" + e.getErrorCodeName() + " retryPlain=true");
+        player.prepare();
+        watchPreparation(Constant.TIMEOUT_PLAY);
+        return true;
+    }
+
     private boolean maybeSwitchToNativeForAvs(Tracks tracks) {
         if (nativeActive || spec == null || !PlayerSetting.isNativeLive()) return false;
         // mpv already proved it pictures this channel (AVS2/AVS3
@@ -3385,6 +3522,7 @@ public class PlayerManager implements ParseCallback {
             if (tracks.isEmpty()) return;
             metricsStage(true, false);
             if (maybeSwitchToNativeForAvs(tracks)) return;
+            observeInterlace();
             boolean initialize = !initTrack;
             if (initialize) {
                 initTrack = true;
@@ -3433,6 +3571,7 @@ public class PlayerManager implements ParseCallback {
             PlaybackLog.recordError(PlaybackLog.captureForError(PlayerManager.this), e);
             if (LogSession.get().isRunning()) Log.e("TV-Playback", "player=" + Integer.toHexString(System.identityHashCode(player)) + " event=playerError playbackId=" + playbackId + " attempt=" + playbackAttempt + " code=" + e.getErrorCodeName());
             if (spec == null) return;
+            if (recoverFromAutoTunnelError(e)) return;
             clearPreload();
             if (engine.getType() == PlayerEngine.Type.MPV && e.errorCode == PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED) {
                 fallbackToExoForDrm();
