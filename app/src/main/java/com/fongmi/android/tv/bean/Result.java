@@ -2,6 +2,7 @@ package com.fongmi.android.tv.bean;
 
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.os.SystemClock;
 import android.text.TextUtils;
 
 import androidx.annotation.NonNull;
@@ -75,6 +76,7 @@ public class Result implements Parcelable {
     private transient String youTubeVideoId;
     private transient String youTubeUrl;
     private transient String youTubeDirectQuality;
+    private transient long youTubeResolvedAtMs;
     private transient String rtspRange;
     private transient List<Episode> resolvedEpisodes;
     private transient File torrentFile;
@@ -352,6 +354,12 @@ public class Result implements Parcelable {
     public void setYouTubeVideoId(String videoId) {
         youTubeVideoId = videoId;
         youTubeUrl = getUrl().v();
+        youTubeResolvedAtMs = SystemClock.elapsedRealtime();
+    }
+
+    /** Elapsed-realtime when this result's YouTube URLs were resolved, or 0. */
+    public long getYouTubeResolvedAtMs() {
+        return youTubeResolvedAtMs;
     }
 
     @Nullable

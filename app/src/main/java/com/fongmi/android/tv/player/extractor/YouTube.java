@@ -22,6 +22,7 @@ import com.fongmi.android.tv.bean.Vod;
 import com.fongmi.android.tv.exception.ExtractException;
 import com.fongmi.android.tv.player.engine.PlayerEngine.Type;
 import com.fongmi.android.tv.player.engine.PlayerEngineFactory;
+import com.fongmi.android.tv.player.sabr.SabrLoader;
 import com.fongmi.android.tv.setting.OutputSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.utils.ResUtil;
@@ -32,6 +33,7 @@ import com.github.catvod.runtime.NewPipeRuntime.Media;
 import com.github.catvod.runtime.NewPipeRuntime.Progressive;
 import com.github.catvod.runtime.NewPipeRuntime.Sabr;
 import com.github.catvod.runtime.NewPipeRuntime.Track;
+import com.github.catvod.net.OkHttp;
 import com.github.catvod.runtime.NewPipeRuntime.Video;
 import com.github.catvod.utils.UriUtil;
 import com.google.common.base.Suppliers;
@@ -39,6 +41,7 @@ import com.google.common.base.Suppliers;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -54,6 +57,14 @@ public class YouTube implements Source.Extractor {
             .thenComparing(Video::framerate, Comparator.nullsFirst(Integer::compareTo))
             .reversed();
 
+    // Whether any resolve in this process produced a SABR source.
+    // PO-token minting (homepage + interpreter + WebView BotGuard)
+    // otherwise serialises before the first SABR segment; once SABR
+    // is known to occur, later fetches prefetch the token in
+    // parallel with extraction. Direct-only/live viewing never
+    // pays the speculative mint.
+    private static volatile boolean sabrSeen;
+
     @Override
     public boolean match(Uri uri) {
         return isYouTube(uri);
@@ -66,15 +77,20 @@ public class YouTube implements Source.Extractor {
 
     @Override
     public String fetch(String url) throws Exception {
-        Playback playback = resolve(NewPipeRuntime.get().extract(url), false);
+        Media info = NewPipeRuntime.get().extract(url);
+        Playback playback = resolve(info, false);
         if (playback.sabr() != null || playback.url() == null || playback.url().isEmpty()) throw new ExtractException(ResUtil.getString(R.string.error_play_url));
+        warmConnections(info, playback);
         return playback.url();
     }
 
     @Override
     public String fetch(Result result) throws Exception {
+        if (sabrSeen) SabrLoader.prefetchPoToken(videoId(result.getUrl().v()));
         Media info = NewPipeRuntime.get().extract(result.getUrl().v());
         Playback playback = resolve(info, !result.getUrl().isMulti());
+        if (playback.sabr() != null) sabrSeen = true;
+        warmConnections(info, playback);
         if (playback.url() == null || playback.url().isEmpty()) throw new ExtractException(ResUtil.getString(R.string.error_play_url));
         List<Sub> subtitles = getSubtitles(info);
         Vod vod = convert(info).trans();
@@ -120,6 +136,50 @@ public class YouTube implements Source.Extractor {
         // while the content-type resolver identifies an unlabelled
         // manifest from its head bytes.
         return null;
+    }
+
+    /**
+     * Warms the player client's pooled connection to the media
+     * origin(s) this resolve will play from, while the result
+     * travels back through the controller and the player is set up.
+     * Extraction talks to youtubei hosts, so without this the first
+     * init/index range request also pays DNS + TCP + TLS to a fresh
+     * googlevideo host serially. Only the origin root is HEADed
+     * (OkHttp.warmPlayerConnection); signed track URLs themselves
+     * are never requested here.
+     */
+    private static void warmConnections(Media info, Playback playback) {
+        Set<String> warmed = new HashSet<>();
+        if (info.live() != null) warm(warmed, info.live());
+        if (info.progressive() != null) warm(warmed, info.progressive().url());
+        // Highest video representation is the one forced-highest
+        // track selection starts from; first audio is its pair.
+        info.videos().stream().max(Comparator.comparingInt(video -> video.height() == null ? 0 : video.height()))
+                .ifPresent(video -> warm(warmed, video.track().url()));
+        if (!info.audios().isEmpty()) warm(warmed, info.audios().get(0).track().url());
+        if (playback.sabr() == null && warmed.isEmpty()) warm(warmed, playback.url());
+    }
+
+    private static void warm(Set<String> warmed, @Nullable String url) {
+        if (url == null || url.isEmpty() || warmed.size() >= 2) return;
+        Uri uri = Uri.parse(url);
+        String scheme = uri.getScheme();
+        String host = uri.getHost();
+        if (host == null || !("http".equals(scheme) || "https".equals(scheme))) return;
+        int port = uri.getPort() > 0 ? uri.getPort() : "https".equals(scheme) ? 443 : 80;
+        if (warmed.add(scheme + "://" + host + ":" + port)) OkHttp.warmPlayerConnection(scheme, host, port);
+    }
+
+    @Nullable
+    private static String videoId(String url) {
+        Uri uri = Uri.parse(url);
+        String id = uri.getQueryParameter("v");
+        if (id == null) {
+            List<String> segments = uri.getPathSegments();
+            if (segments.size() == 1 && UriUtil.host(uri).endsWith("youtu.be")) id = segments.get(0);
+            else if (segments.size() >= 2 && Set.of("shorts", "live", "embed", "v").contains(segments.get(0))) id = segments.get(1);
+        }
+        return id != null && id.matches("[A-Za-z0-9_-]{6,20}") ? id : null;
     }
 
     private Playback resolve(Media info, boolean offerQualities) throws Exception {

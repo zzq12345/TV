@@ -10,10 +10,10 @@ import androidx.media3.common.Format;
 import androidx.media3.common.util.CodecSpecificDataUtil;
 import androidx.media3.exoplayer.DecoderMode;
 
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Compatibility shim (added for the 5.9.8 port): whether a video
@@ -27,13 +27,20 @@ import java.util.Objects;
  * supports the codec profile/level parsed from the format, and
  * supports its size/frame rate. HDR formats additionally require
  * the display to report a matching HDR type (HDR10 for ST2084,
- * HLG for HLG) when a display is supplied. Results are cached per
- * instance, as callers probe many formats.
+ * HLG for HLG) when a display is supplied. Decoder capability does
+ * not change at runtime, so results are cached process-wide: the
+ * YouTube resolver probes dozens of formats through several
+ * short-lived instances per video (preferred-set selection and
+ * SABR support), and re-querying MediaCodec capabilities for the
+ * same format on every video is serial startup work. The display
+ * HDR check stays per-instance and runs before the cache lookup,
+ * so a display change is still honoured.
  */
 public final class VideoDecoderSupport {
 
+    private static final Map<String, Boolean> CACHE = new ConcurrentHashMap<>();
+
     @Nullable private final Display display;
-    private final Map<String, Boolean> cache = new HashMap<>();
 
     public VideoDecoderSupport(@Nullable Display display) {
         this.display = display;
@@ -55,10 +62,10 @@ public final class VideoDecoderSupport {
         if (hdr && !displaySupportsHdr(format)) return false;
         String key = format.sampleMimeType + '|' + format.codecs + '|' + format.width
                 + 'x' + format.height + '@' + format.frameRate + '|' + mode;
-        Boolean cached = cache.get(key);
+        Boolean cached = CACHE.get(key);
         if (cached != null) return cached;
         boolean supported = query(format, mode);
-        cache.put(key, supported);
+        CACHE.put(key, supported);
         return supported;
     }
 

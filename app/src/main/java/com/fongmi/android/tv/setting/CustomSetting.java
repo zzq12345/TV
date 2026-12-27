@@ -38,6 +38,15 @@ public class CustomSetting {
     public static final int HOME_UI_SIMPLE = 0;
     public static final int HOME_UI_TVBOX = 1;
 
+    /**
+     * One-time migration markers (27 Dec 2026): home UI defaults to the
+     * simple style and episode style to a single line. Each setting has
+     * its own marker so switching one by hand never skips migrating the
+     * other.
+     */
+    private static final String EPISODE_SINGLE_MIGRATED = "episode_single_migrated_v1";
+    private static final String HOME_UI_SIMPLE_MIGRATED = "home_ui_simple_migrated_v1";
+
     public static final int SEARCH_UI_HORIZONTAL = 0;
     public static final int SEARCH_UI_VERTICAL = 1;
 
@@ -65,14 +74,36 @@ public class CustomSetting {
         Setting.putIncognito(incognito);
     }
 
-    // ---- episode style: 0 single line, 1 multi line ----
+    /**
+     * Read an int setting whose default changed: until the migration
+     * marker exists (fresh install, or first read after the update on an
+     * existing install) the target value is written together with the
+     * marker in one edit and returned, switching existing installs over
+     * exactly once. Afterwards the stored value wins, so a later manual
+     * change back is never overwritten. The target doubles as the
+     * fallback default if the key itself is ever missing.
+     */
+    private static int getMigratedInt(String key, String migratedKey, int target, int min, int max) {
+        if (!Prefers.getPrefers().contains(migratedKey)) {
+            Prefers.getPrefers().edit().putInt(key, target).putBoolean(migratedKey, true).apply();
+            return target;
+        }
+        return Math.clamp(Prefers.getInt(key, target), min, max);
+    }
+
+    /** Store a manual choice and mark the migration done, so it sticks. */
+    private static void putMigratedInt(String key, String migratedKey, int value, int min, int max) {
+        Prefers.getPrefers().edit().putInt(key, Math.clamp(value, min, max)).putBoolean(migratedKey, true).apply();
+    }
+
+    // ---- episode style: 0 single line (default), 1 multi line ----
 
     public static int getEpisode() {
-        return Math.clamp(Prefers.getInt("episode", EPISODE_MULTI), EPISODE_SINGLE, EPISODE_MULTI);
+        return getMigratedInt("episode", EPISODE_SINGLE_MIGRATED, EPISODE_SINGLE, EPISODE_SINGLE, EPISODE_MULTI);
     }
 
     public static void putEpisode(int episode) {
-        Prefers.put("episode", Math.clamp(episode, EPISODE_SINGLE, EPISODE_MULTI));
+        putMigratedInt("episode", EPISODE_SINGLE_MIGRATED, episode, EPISODE_SINGLE, EPISODE_MULTI);
     }
 
     // ---- playback speed ----
@@ -143,12 +174,13 @@ public class CustomSetting {
         Prefers.put("aggregated_search", aggregated);
     }
 
+    // home UI: 0 simple style (default), 1 TVBox style
     public static int getHomeUi() {
-        return Math.clamp(Prefers.getInt("home_ui", HOME_UI_TVBOX), HOME_UI_SIMPLE, HOME_UI_TVBOX);
+        return getMigratedInt("home_ui", HOME_UI_SIMPLE_MIGRATED, HOME_UI_SIMPLE, HOME_UI_SIMPLE, HOME_UI_TVBOX);
     }
 
     public static void putHomeUi(int ui) {
-        Prefers.put("home_ui", Math.clamp(ui, HOME_UI_SIMPLE, HOME_UI_TVBOX));
+        putMigratedInt("home_ui", HOME_UI_SIMPLE_MIGRATED, ui, HOME_UI_SIMPLE, HOME_UI_TVBOX);
     }
 
     public static boolean isHomeHistory() {

@@ -6,7 +6,9 @@ import android.util.Base64;
 import android.util.Log;
 
 import com.fongmi.android.tv.player.extractor.SabrSource;
+import com.github.catvod.net.OkHttp;
 import com.github.catvod.runtime.NewPipeRuntime;
+import com.github.catvod.utils.Task;
 
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -17,6 +19,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.TimeZone;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -48,10 +51,70 @@ final class PoTokenWebViewMinter implements NewPipeRuntime.PoTokenProvider {
     private static final int FETCH_TIMEOUT_SECONDS = 15;
     private static final Semaphore MINT_LOCK = new Semaphore(1);
 
+    // Prefetched tokens, keyed by videoId (tokens are content-bound).
+    // Minting is homepage fetch + interpreter fetch + WebView
+    // BotGuard, all serial before the first SABR segment request;
+    // prefetching while the extractor resolves the same video moves
+    // that wait off the startup path. Entries are single-use: the
+    // first poToken() call consumes the entry, so a later re-mint
+    // (protection status >= 2) always mints fresh instead of
+    // replaying a possibly expired token.
+    private static final long PREFETCH_TTL_MS = 20 * 60_000L;
+    private static final int PREFETCH_MAX_ENTRIES = 4;
+    private static final ConcurrentHashMap<String, Prefetch> PREFETCHED = new ConcurrentHashMap<>();
+
+    private record Prefetch(CompletableFuture<byte[]> token, long startedAtMs) {
+    }
+
     private final Call.Factory calls;
 
     PoTokenWebViewMinter(Call.Factory calls) {
         this.calls = calls;
+    }
+
+    /**
+     * Starts minting a token for {@code videoId} in the background.
+     * No-op when a fresh prefetch for the same video already exists.
+     * Failures are silent here: the consuming poToken() call falls
+     * back to minting inline, exactly as before prefetch existed.
+     */
+    static void prefetch(String videoId) {
+        if (videoId == null || videoId.isEmpty()) return;
+        long now = SystemClock.elapsedRealtime();
+        PREFETCHED.entrySet().removeIf(entry -> now - entry.getValue().startedAtMs() > PREFETCH_TTL_MS);
+        if (PREFETCHED.size() >= PREFETCH_MAX_ENTRIES && !PREFETCHED.containsKey(videoId)) return;
+        Prefetch prefetch = new Prefetch(new CompletableFuture<>(), now);
+        if (PREFETCHED.putIfAbsent(videoId, prefetch) != null) return;
+        Task.execute(() -> {
+            try {
+                prefetch.token().complete(new PoTokenWebViewMinter(OkHttp.player())
+                        .mintExclusively(videoId, SystemClock.elapsedRealtime() + SabrSource.TOKEN_MINT_TIMEOUT_MS));
+            } catch (Throwable error) {
+                if (error instanceof InterruptedException) Thread.currentThread().interrupt();
+                prefetch.token().completeExceptionally(error);
+            }
+        });
+    }
+
+    private byte[] takePrefetched(String videoId, long deadlineMs) throws IOException {
+        Prefetch prefetch = PREFETCHED.remove(videoId);
+        if (prefetch == null) return null;
+        if (SystemClock.elapsedRealtime() - prefetch.startedAtMs() > PREFETCH_TTL_MS) return null;
+        long waitMs = deadlineMs - SystemClock.elapsedRealtime();
+        if (waitMs <= 0) return null;
+        try {
+            return prefetch.token().get(waitMs, TimeUnit.MILLISECONDS);
+        } catch (ExecutionException | TimeoutException e) {
+            // Prefetch failed or is still running past the mint
+            // budget: fall through to an inline mint. If the
+            // prefetch is still holding MINT_LOCK that mint fails
+            // fast with "mint busy" and the caller proceeds without
+            // a token, as it did before prefetch existed.
+            return null;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("PO token: interrupted", e);
+        }
     }
 
     @Override
@@ -59,6 +122,11 @@ final class PoTokenWebViewMinter implements NewPipeRuntime.PoTokenProvider {
         int offsetMinutes = TimeZone.getDefault().getOffset(System.currentTimeMillis()) / 60_000;
         long startedAt = SystemClock.elapsedRealtime();
         try {
+            byte[] prefetched = takePrefetched(videoId, startedAt + SabrSource.TOKEN_MINT_TIMEOUT_MS);
+            if (prefetched != null) {
+                Log.i("TV-Playback", "event=poTokenMint result=prefetched bytes=" + prefetched.length + mintTiming(startedAt, offsetMinutes));
+                return prefetched;
+            }
             byte[] token = mintExclusively(videoId, startedAt + SabrSource.TOKEN_MINT_TIMEOUT_MS);
             Log.i("TV-Playback", "event=poTokenMint result=success bytes=" + token.length + mintTiming(startedAt, offsetMinutes));
             return token;

@@ -47,6 +47,16 @@ public final class SabrLoader {
     private int cachedBytes;
     private long resumeAt;
 
+    /**
+     * Mints the content-bound PO token for {@code videoId} in the
+     * background so it overlaps extractor resolution instead of
+     * serialising before the first SABR segment request. The token
+     * is consumed single-use by the next loader for that video.
+     */
+    public static void prefetchPoToken(String videoId) {
+        PoTokenWebViewMinter.prefetch(videoId);
+    }
+
     public SabrLoader(SabrSource source, Call.Factory calls) {
         this.source = source;
         this.cancellation = new CallCancellation(calls);

@@ -1,5 +1,7 @@
 package com.fongmi.android.tv.playback.vod;
 
+import android.os.SystemClock;
+
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaMetadata;
@@ -37,6 +39,12 @@ public class VodPlaybackController {
 
     private static final String PUSH_PREFIX = "push://";
     private static final String SEARCH_PREFIX = "msearch:";
+    // Both YouTube quality URLs (direct DASH and SABR) are already
+    // resolved in the playing Result; switching between them used
+    // to re-run the whole playerContent + extraction serially.
+    // Reuse the resolved URLs while they are fresh; older results
+    // re-resolve so signed URLs / SABR config are renewed.
+    private static final long YOUTUBE_QUALITY_REUSE_MS = 30 * 60_000L;
 
     private final VodPlaybackHost host;
     private final VodDataSource dataSource;
@@ -368,7 +376,22 @@ public class VodPlaybackController {
         if (result == null || getYouTubeVideoQualities() != result || position < 0 || position >= result.getUrl().getValues().size()) return false;
         String videoId = result.getYouTubeQualityVideoId();
         if (videoId == null) return false;
-        if (position != result.getUrl().getPosition()) selectQuality(result, new VodPlayRequest.YouTubeQuality(videoId, position));
+        if (position != result.getUrl().getPosition()) {
+            VodPlayRequest.YouTubeQuality selection = new VodPlayRequest.YouTubeQuality(videoId, position);
+            long resolvedAtMs = result.getYouTubeResolvedAtMs();
+            if (resolvedAtMs > 0 && SystemClock.elapsedRealtime() - resolvedAtMs <= YOUTUBE_QUALITY_REUSE_MS
+                    && state.getFlag() != null && state.getEpisode() != null) {
+                long startPositionMs = host.getPlayerPosition();
+                saveCurrentHistory();
+                preloader.clear();
+                host.stopPlaybackForRefresh();
+                VodPlayRequest request = state.createRequest(host.getVodKey(), state.getFlag(), state.getEpisode(), startPositionMs)
+                        .withYouTubeQuality(selection);
+                applyPlaybackResult(result, request);
+            } else {
+                selectQuality(result, selection);
+            }
+        }
         return true;
     }
 
