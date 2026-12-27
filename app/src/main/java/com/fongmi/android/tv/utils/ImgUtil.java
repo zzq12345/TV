@@ -82,17 +82,30 @@ public class ImgUtil {
     }
 
     public static void load(String text, String url, ImageView view, boolean vod) {
+        if (view == null) return;
         view.setScaleType(vod ? CENTER_CROP : FIT_CENTER);
-        if (!vod && TextUtils.isEmpty(url)) {
-            Glide.with(view).clear(view);
-            view.setImageDrawable(null);
-            view.setVisibility(View.GONE);
-            return;
-        }
-        if (!vod) view.setVisibility(View.VISIBLE);
-        if (TextUtils.isEmpty(url) || isFailed(url)) {
-            Glide.with(view).clear(view);
-            view.setImageDrawable(getTextDrawable(text, vod));
+        // Glide.with(view) throws IllegalArgumentException once
+        // the hosting activity is destroyed, and channel rows
+        // can still bind/recycle during teardown (or right
+        // after an import replaces the list). The empty/failed
+        // branches used to call it unguarded, unlike loadImage.
+        try {
+            if (!vod && TextUtils.isEmpty(url)) {
+                Glide.with(view).clear(view);
+                view.setImageDrawable(null);
+                view.setVisibility(View.GONE);
+                return;
+            }
+            if (!vod) view.setVisibility(View.VISIBLE);
+            if (TextUtils.isEmpty(url) || isFailed(url)) {
+                Glide.with(view).clear(view);
+                view.setImageDrawable(getTextDrawable(text, vod));
+                return;
+            }
+        } catch (Throwable e) {
+            e.printStackTrace();
+            if (!vod && TextUtils.isEmpty(url)) view.setVisibility(View.GONE);
+            else view.setImageDrawable(getTextDrawable(text, vod));
             return;
         }
         loadImage(text, url, view, vod);
@@ -126,16 +139,33 @@ public class ImgUtil {
     }
 
     public static Object getUrl(String url) {
-        String param = null;
+        if (TextUtils.isEmpty(url)) return null;
         url = UrlUtil.convert(url);
+        if (TextUtils.isEmpty(url)) return null;
         if (url.startsWith("data:")) return url;
+        // Logo URLs come from imported playlists and are not
+        // trustworthy: a trailing "@Headers=" (or "@Cookie="
+        // etc.) made split(...)[1] throw
+        // ArrayIndexOutOfBoundsException, and a null URL NPE'd
+        // on startsWith. Ignore empty/malformed params instead.
         LazyHeaders.Builder builder = new LazyHeaders.Builder();
-        if (url.contains("@Headers=")) addHeader(builder, param = url.split("@Headers=")[1].split("@")[0]);
-        if (url.contains("@Cookie=")) builder.addHeader(HttpHeaders.COOKIE, param = url.split("@Cookie=")[1].split("@")[0]);
-        if (url.contains("@Referer=")) builder.addHeader(HttpHeaders.REFERER, param = url.split("@Referer=")[1].split("@")[0]);
-        if (url.contains("@User-Agent=")) builder.addHeader(HttpHeaders.USER_AGENT, param = url.split("@User-Agent=")[1].split("@")[0]);
-        url = param == null ? url : url.split("@")[0];
+        String headers = paramValue(url, "@Headers=");
+        String cookie = paramValue(url, "@Cookie=");
+        String referer = paramValue(url, "@Referer=");
+        String userAgent = paramValue(url, "@User-Agent=");
+        if (headers != null) addHeader(builder, headers);
+        if (cookie != null) builder.addHeader(HttpHeaders.COOKIE, cookie);
+        if (referer != null) builder.addHeader(HttpHeaders.REFERER, referer);
+        if (userAgent != null) builder.addHeader(HttpHeaders.USER_AGENT, userAgent);
+        if (headers != null || cookie != null || referer != null || userAgent != null) url = url.split("@")[0];
         return TextUtils.isEmpty(url) ? null : new GlideUrl(url, builder.build());
+    }
+
+    private static String paramValue(String url, String marker) {
+        int start = url.indexOf(marker);
+        if (start < 0) return null;
+        String value = url.substring(start + marker.length()).split("@")[0];
+        return value.isEmpty() ? null : value;
     }
 
     public static String cache(String url) {
@@ -176,7 +206,11 @@ public class ImgUtil {
 
     private static void addHeader(LazyHeaders.Builder builder, String header) {
         Map<String, String> map = Json.toMap(Json.parse(header));
-        for (Map.Entry<String, String> entry : map.entrySet()) builder.addHeader(UrlUtil.fixHeader(entry.getKey()), entry.getValue());
+        if (map == null) return;
+        for (Map.Entry<String, String> entry : map.entrySet()) {
+            if (entry.getKey() == null || entry.getValue() == null) continue;
+            builder.addHeader(UrlUtil.fixHeader(entry.getKey()), entry.getValue());
+        }
     }
 
     private static Drawable getTextDrawable(String text, boolean vod) {
@@ -190,9 +224,12 @@ public class ImgUtil {
         return new RequestListener<>() {
             @Override
             public boolean onLoadFailed(@Nullable GlideException e, Object model, @NonNull Target<Drawable> target, boolean isFirstResource) {
-                view.setImageDrawable(getTextDrawable(text, vod));
+                try {
+                    view.setImageDrawable(getTextDrawable(text, vod));
+                } catch (Throwable ignored) {
+                }
                 if (failed.size() > 512) failed.clear();
-                failed.put(url, System.currentTimeMillis());
+                if (url != null) failed.put(url, System.currentTimeMillis());
                 return true;
             }
 

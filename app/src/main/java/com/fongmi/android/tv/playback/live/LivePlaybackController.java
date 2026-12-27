@@ -102,7 +102,10 @@ public class LivePlaybackController {
     private final Runnable saveKeep = () -> {
         Channel channel = pendingKeepChannel;
         pendingKeepChannel = null;
-        if (channel != null) LiveConfig.get().setKeep(channel);
+        // Imported channels can reach selection without a group
+        // back-reference; setKeep dereferences getGroup(), so a
+        // group-less channel crashed ~2s after first selection.
+        if (channel != null && channel.getGroup() != null) LiveConfig.get().setKeep(channel);
     };
 
     private void scheduleKeep(Channel channel) {
@@ -163,6 +166,10 @@ public class LivePlaybackController {
      */
     private void skipDemotedLines(Channel channel) {
         int size = channel.getUrls().size();
+        // A remembered line index can outlive the playlist it came
+        // from (re-imported m3u with fewer lines); getCurrent()
+        // would index past the end on first selection.
+        if (size > 0 && channel.getIndex() >= size) channel.setIndex(size - 1);
         if (size <= 1 || channel.getDrm() != null) return;
         for (int i = 0; i < size - 1; i++) {
             if (!NativeLiveRoute.isDemoted(channel.getCurrent(), NativeLiveRoute.ENGINE_EXO)) break;
@@ -180,7 +187,8 @@ public class LivePlaybackController {
         if (!currentFailed) return;
         for (int i = 0; i < size; i++) {
             if (i == channel.getIndex()) continue;
-            String url = channel.getUrls().get(i).split("\\$")[0];
+            String line = channel.getUrls().get(i);
+            String url = line == null ? "" : line.split("\\$")[0];
             if (NativeLiveRoute.verifiedEngineForUrl(url) != null) {
                 channel.setIndex(i);
                 return;
@@ -227,7 +235,7 @@ public class LivePlaybackController {
     }
 
     public void redirectPush(String url) {
-        String target = url.substring("push://".length());
+        String target = url == null ? "" : url.substring("push://".length());
         dataSource.cancelUrl();
         state.clearPlayback();
         host.stopPlaybackForRefresh();
@@ -384,6 +392,7 @@ public class LivePlaybackController {
         for (int i = 0; i < count; i++) {
             position = wrap(position + delta, count);
             Group target = host.getGroup(position);
+            if (target == null) continue;
             if (target.equals(current)) return;
             if (target.skip() || target.isEmpty()) continue;
             state.setGroup(target);
@@ -404,6 +413,7 @@ public class LivePlaybackController {
         // MPD/DRM keep the exact old fallback (no wrap, no silent
         // reconnect): the N1 MPD path must not change.
         String current = channel.getCurrent();
+        if (current == null) current = "";
         int query = current.indexOf('?');
         String path = (query >= 0 ? current.substring(0, query) : current).toLowerCase(java.util.Locale.ROOT);
         if ((channel.getDrm() != null || path.endsWith(".mpd")) && channel.isLast()) return;
@@ -524,6 +534,7 @@ public class LivePlaybackController {
     private boolean cannotApply(PlaybackResult<LivePlayRequest> playback) {
         LivePlayRequest pending = state.getPendingRequest();
         LivePlayRequest request = playback.request();
-        return pending == null || pending != request || !request.matches(state.getChannel());
+        return pending == null || request == null || playback.result() == null
+                || pending != request || !request.matches(state.getChannel());
     }
 }

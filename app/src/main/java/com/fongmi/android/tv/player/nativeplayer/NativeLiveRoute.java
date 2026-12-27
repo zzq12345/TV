@@ -395,12 +395,16 @@ public final class NativeLiveRoute {
     private static synchronized String table(String key) {
         String cached = TABLE_CACHE.get(key);
         if (cached != null) return cached;
+        // A stored null (or a prefs read that failed open) must
+        // never reach the .split() callers as an NPE on zap.
         String value = Prefers.getString(key);
+        if (value == null) value = "";
         TABLE_CACHE.put(key, value);
         return value;
     }
 
     private static synchronized void putTable(String key, String value) {
+        if (value == null) value = "";
         TABLE_CACHE.put(key, value);
         Prefers.put(key, value);
     }
@@ -761,6 +765,7 @@ public final class NativeLiveRoute {
     }
 
     private static String hash(String url) {
+        if (url == null) url = "";
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(url.getBytes(StandardCharsets.UTF_8));
             StringBuilder hex = new StringBuilder();

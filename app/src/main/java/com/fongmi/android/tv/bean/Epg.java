@@ -16,7 +16,6 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 
@@ -58,6 +57,7 @@ public class Epg {
     private static Epg objectFrom(JsonObject json, String key, String date, ZoneId zoneId) {
         try {
             Epg item = GSON.fromJson(json, Epg.class);
+            if (item == null) return new Epg();
             if (date != null && item.list == null) return new Epg();
             if (item.getDate().isEmpty()) item.setDate(date);
             item.setTime(zoneId);
@@ -103,7 +103,10 @@ public class Epg {
     }
 
     public List<EpgData> getList() {
-        return list == null ? Collections.emptyList() : list;
+        // Lazy mutable list (same pattern as Group.getChannel):
+        // returning Collections.emptyList() made any addAll on a
+        // list-less Epg throw UnsupportedOperationException.
+        return list = list == null ? new ArrayList<>() : list;
     }
 
     public void setList(List<EpgData> list) {
@@ -116,13 +119,14 @@ public class Epg {
 
     private void setDisplayDates(ZoneId zoneId) {
         for (EpgData item : getList()) {
-            if (!item.isValidRange()) continue;
+            if (item == null || !item.isValidRange()) continue;
             if (item.getStart().length() < 16) item.setStart(Instant.ofEpochMilli(item.getStartTime()).atZone(zoneId).format(Formatters.EPG_FULL_SHORT));
             if (item.getEnd().length() < 16) item.setEnd(Instant.ofEpochMilli(item.getEndTime()).atZone(zoneId).format(Formatters.EPG_FULL_SHORT));
         }
     }
 
     private void setTime(ZoneId zoneId) {
+        getList().removeIf(item -> item == null);
         for (EpgData item : getList()) setTime(item, zoneId);
         setList(new ArrayList<>(new LinkedHashSet<>(getList())));
     }
@@ -138,7 +142,7 @@ public class Epg {
     }
 
     public EpgData getEpgData() {
-        for (EpgData item : getList()) if (item.isSelected()) return item;
+        for (EpgData item : getList()) if (item != null && item.isSelected()) return item;
         return new EpgData();
     }
 
@@ -147,12 +151,12 @@ public class Epg {
     }
 
     Epg selected(long now) {
-        for (EpgData item : getList()) item.setSelected(item.isInRange(now));
+        for (EpgData item : getList()) if (item != null) item.setSelected(item.isInRange(now));
         return this;
     }
 
     public int getSelected() {
-        for (int i = 0; i < getList().size(); i++) if (getList().get(i).isSelected()) return i;
+        for (int i = 0; i < getList().size(); i++) if (getList().get(i) != null && getList().get(i).isSelected()) return i;
         return -1;
     }
 
@@ -167,7 +171,7 @@ public class Epg {
     }
 
     int getInRange(long now) {
-        for (int i = 0; i < getList().size(); i++) if (getList().get(i).isInRange(now)) return i;
+        for (int i = 0; i < getList().size(); i++) if (getList().get(i) != null && getList().get(i).isInRange(now)) return i;
         return -1;
     }
 

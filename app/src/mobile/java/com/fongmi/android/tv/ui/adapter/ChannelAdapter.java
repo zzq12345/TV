@@ -37,7 +37,7 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.ViewHold
 
     public void addAll(List<Channel> items) {
         mItems.clear();
-        mItems.addAll(items);
+        if (items != null) for (Channel item : items) if (item != null) mItems.add(item);
         notifyDataSetChanged();
     }
 
@@ -49,7 +49,7 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.ViewHold
     }
 
     public void setSelected(int position) {
-        if (position == -1) return;
+        if (position < 0 || position >= mItems.size()) return;
         for (int i = 0; i < mItems.size(); i++) updateSelection(i, i == position);
     }
 
@@ -90,13 +90,19 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.ViewHold
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position, @NonNull List<Object> payloads) {
+        if (position < 0 || position >= mItems.size()) return;
         if (!payloads.isEmpty() && payloads.stream().allMatch(Boolean.TRUE::equals)) holder.binding.getRoot().setSelected(mItems.get(position).isSelected());
         else onBindViewHolder(holder, position);
     }
 
     @Override
     public void onViewRecycled(@NonNull ViewHolder holder) {
-        Glide.with(holder.binding.logo).clear(holder.binding.logo);
+        // Glide.with(view) throws once the hosting activity is
+        // destroyed; recycling can still run during teardown.
+        try {
+            Glide.with(holder.binding.logo).clear(holder.binding.logo);
+        } catch (Throwable ignored) {
+        }
     }
 
     public class ViewHolder extends RecyclerView.ViewHolder {

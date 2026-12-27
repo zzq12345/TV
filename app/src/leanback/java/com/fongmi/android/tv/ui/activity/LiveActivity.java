@@ -133,6 +133,10 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         return mGroupAdapter.get(0);
     }
 
+    private boolean hasKeep() {
+        return mGroupAdapter.getItemCount() > 0 && getKeep().isKeep();
+    }
+
     private Live getHome() {
         return LiveConfig.get().getHome();
     }
@@ -220,7 +224,9 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mBinding.group.addOnChildViewHolderSelectedListener(new OnChildViewHolderSelectedListener() {
             @Override
             public void onChildViewHolderSelected(@NonNull RecyclerView parent, @Nullable RecyclerView.ViewHolder child, int position, int subposition) {
-                if (mGroupAdapter.getItemCount() > 0) onChildSelected(child, mGroup = mGroupAdapter.get(position));
+                // position is NO_POSITION (-1) when the selection
+                // is cleared by a reset/import; get(-1) crashed.
+                if (position >= 0 && position < mGroupAdapter.getItemCount()) onChildSelected(child, mGroup = mGroupAdapter.get(position));
             }
         });
     }
@@ -344,24 +350,41 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void setPosition(int[] position) {
-        if (position[0] == -1) return;
+        if (position == null || position.length < 2 || position[0] < 0) return;
         int size = mGroupAdapter.getItemCount();
         if (size == 1 || position[0] >= size) return;
         mGroup = mGroupAdapter.get(position[0]);
         mBinding.group.setSelectedPosition(position[0]);
-        mGroup.setPosition(position[1]);
+        // Imported playlists can contain empty groups (and the
+        // default keep position points at group 1): current()
+        // then did getChannel().get(0) on an empty list and
+        // crashed on first entry. A stale keep index past the
+        // end of a shorter re-imported group crashed the same
+        // way, so clamp instead of trusting position[1].
+        int channels = mGroup.getChannel().size();
+        if (channels > 0) mGroup.setPosition(Math.max(0, Math.min(position[1], channels - 1)));
         mLive.selectGroup(mGroup);
-        mLive.selectChannel(mGroup.current());
+        if (channels > 0) mLive.selectChannel(mGroup.current());
     }
 
     private void setPosition() {
         if (mChannel == null) return;
-        mGroup = mChannel.getGroup();
-        int position = mGroupAdapter.indexOf(mGroup);
+        // The channel's group back-reference can be null (paths
+        // that never called group(...)) or point at a group that
+        // is not in the visible adapter (hidden group, stale
+        // group after re-import). Dereferencing it / feeding -1
+        // to setSelectedPosition crashed when the list was
+        // shown or auto-hidden (the 5s hide timer) after import.
+        Group group = mChannel.getGroup() != null ? mChannel.getGroup() : mGroup;
+        if (group == null) return;
+        int position = mGroupAdapter.indexOf(group);
+        if (position < 0) return;
+        mGroup = group;
         boolean change = mBinding.group.getSelectedPosition() != position;
         if (change) mBinding.group.setSelectedPosition(position);
         if (change) mChannelAdapter.addAll(mGroup.getChannel());
-        mBinding.channel.setSelectedPosition(mGroup.getPosition());
+        int channel = Math.max(0, Math.min(mGroup.getPosition(), Math.max(mChannelAdapter.getItemCount() - 1, 0)));
+        mBinding.channel.setSelectedPosition(channel);
     }
 
     private void onChildSelected(@Nullable RecyclerView.ViewHolder child, Group group) {
@@ -373,7 +396,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void setSelected() {
-        mChannelAdapter.setSelected(mChannel);
+        if (mChannel != null) mChannelAdapter.setSelected(mChannel);
     }
 
     private void checkPlay() {
@@ -599,7 +622,8 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private boolean openEpg(Channel item) {
-        if (mChannel == null || !mChannel.equals(item) || !mChannel.getGroup().equals(mGroup)) return false;
+        if (mChannel == null || !mChannel.equals(item)) return false;
+        if (mChannel.getGroup() != null && mGroup != null && !mChannel.getGroup().equals(mGroup)) return false;
         Epg epg = mChannel.getGuide(getZoneId());
         if (epg.getList().isEmpty()) return false;
         EpgData selected = mLive.getGuideSelection(epg.getCurrent());
@@ -841,6 +865,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void setArtwork() {
+        if (mChannel == null) return;
         ImgUtil.load(this, mChannel.getLogo(), new CustomTarget<>() {
             @Override
             public void onResourceReady(@NonNull Drawable resource, @Nullable Transition<? super Drawable> transition) {
@@ -875,7 +900,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     public boolean onLongClick(Channel item) {
-        if (mGroup.isHidden()) return false;
+        if (item == null || mGroup == null || mGroup.isHidden()) return false;
         boolean exist = Keep.exist(item.getName());
         Notify.show(exist ? R.string.keep_del : R.string.keep_add);
         if (exist) delKeep(item);
@@ -890,7 +915,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void addKeep(Channel item) {
-        getKeep().add(item);
+        if (hasKeep()) getKeep().add(item);
         Keep keep = new Keep();
         keep.setKey(item.getName());
         keep.setType(1);
@@ -900,11 +925,12 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     private void delKeep(Channel item) {
         if (mGroup.isKeep()) mChannelAdapter.remove(item);
         if (mChannelAdapter.getItemCount() == 0) mBinding.group.requestFocus();
-        getKeep().getChannel().remove(item);
+        if (hasKeep()) getKeep().getChannel().remove(item);
         Keep.delete(item.getName());
     }
 
     private void setInfo() {
+        if (mChannel == null) return;
         mBinding.widget.play.setText("");
         mBinding.widget.name.setMaxEms(48);
         mChannel.loadLogo(mBinding.widget.logo);
@@ -918,13 +944,14 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void onEpgLoaded(Epg epg) {
-        if (mChannel == null || !mChannel.getTvgId().equals(epg.getKey())) return;
+        if (epg == null || mChannel == null || !mChannel.getTvgId().equals(epg.getKey())) return;
         EpgData current = epg.getCurrent();
         setEpg(epg, mLive.getGuideSelection(current));
         mLive.onEpgChanged(current);
     }
 
     private void setEpg(Epg epg, EpgData selected) {
+        if (epg == null || mChannel == null) return;
         ZoneId zoneId = getZoneId();
         LocalDate today = LocalDate.now(zoneId);
         long catchupStart = mChannel.getCatchupStart(today, zoneId);
@@ -953,6 +980,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     public Group getGroup(int position) {
+        if (position < 0 || position >= mGroupAdapter.getItemCount()) return mGroup;
         return mGroupAdapter.get(position);
     }
 
@@ -1027,24 +1055,29 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
 
     @Override
     public void renderGroupSelection(Group group) {
+        if (group == null) return;
         mGroup = group;
-        mBinding.group.setSelectedPosition(mGroupAdapter.indexOf(group));
+        int position = mGroupAdapter.indexOf(group);
+        if (position >= 0) mBinding.group.setSelectedPosition(position);
     }
 
     @Override
     public void renderGroupChannels(Group group) {
+        if (group == null) return;
         mChannelAdapter.addAll(setWidth(group).getChannel());
-        mBinding.channel.setSelectedPosition(Math.max(group.getPosition(), 0));
+        int channel = Math.max(0, Math.min(group.getPosition(), Math.max(mChannelAdapter.getItemCount() - 1, 0)));
+        mBinding.channel.setSelectedPosition(channel);
     }
 
     @Override
     public void renderChannelSelection(Channel channel) {
-        App.post(mR0, 100);
+        if (channel == null) return;
         if (mChannel != channel) {
             mViewModel.cancelEpg();
             mEpgDataAdapter.clear();
         }
         mChannel = channel;
+        App.post(mR0, 100);
         setArtwork();
         showInfo();
         warmNeighbors(channel);
@@ -1094,6 +1127,10 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void resetAdapter() {
+        // A queued mR0/mWarm from the previous playlist must not
+        // fire against the cleared adapters / null channel.
+        App.removeCallbacks(mR0, mWarm);
+        mWarmChannel = null;
         mViewModel.cancelEpg();
         mBinding.control.action.line.setVisibility(View.GONE);
         mBinding.widget.title.setText("");
@@ -1168,7 +1205,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
     }
 
     private void refreshKeeps() {
-        if (mGroupAdapter.getItemCount() == 0 || !getKeep().isKeep()) return;
+        if (!hasKeep()) return;
         getKeep().getChannel().clear();
         LiveConfig.get().applyKeepsToGroups(mGroupAdapter.unmodifiableList());
         if (mGroup != null && mGroup.isKeep()) mChannelAdapter.addAll(getKeep().getChannel());

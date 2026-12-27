@@ -35,16 +35,20 @@ public class Group {
     }
 
     public Group(String name, boolean pass) {
-        this.name = name;
+        this.name = name == null ? "" : name;
         this.position = -1;
-        if (name.contains("_")) parse(pass);
-        if (name.isEmpty()) setName(ResUtil.getString(R.string.setting_live));
+        if (this.name.contains("_")) parse(pass);
+        // Check the field, not the parameter: "_password" parses
+        // to an empty name and used to stay empty (unnamed group).
+        if (this.name.isEmpty()) setName(ResUtil.getString(R.string.setting_live));
     }
 
     public static List<Group> arrayFrom(String str) {
         Type listType = TypeToken.getParameterized(List.class, Group.class).getType();
         List<Group> items = App.gson().fromJson(str, listType);
-        return items == null ? Collections.emptyList() : items;
+        if (items == null) return Collections.emptyList();
+        items.removeIf(item -> item == null);
+        return items;
     }
 
     public static Group create() {
@@ -134,7 +138,7 @@ public class Group {
         List<Channel> items = getChannel();
         for (int i = items.size() - 1; i >= 0; i--) {
             try {
-                if (Integer.parseInt(items.get(i).getNumber()) == number) return i;
+                if (items.get(i) != null && Integer.parseInt(items.get(i).getNumber()) == number) return i;
             } catch (NumberFormatException e) {
             }
         }
@@ -146,20 +150,32 @@ public class Group {
     }
 
     public void add(Channel channel) {
-        Channel exist = getChannel().stream().filter(item -> item.equals(channel)).findFirst().orElse(null);
-        if (exist != null) exist.getUrls().addAll(channel.getUrls());
-        else getChannel().add(Channel.create(channel));
+        if (channel == null) return;
+        Channel exist = getChannel().stream().filter(item -> item != null && item.equals(channel)).findFirst().orElse(null);
+        if (exist != null) {
+            // Re-applying keeps must not duplicate lines each time.
+            for (String url : channel.getUrls()) if (url != null && !exist.getUrls().contains(url)) exist.getUrls().add(url);
+        } else {
+            getChannel().add(Channel.create(channel).group(this));
+        }
     }
 
     public Channel find(Channel channel) {
-        Channel exist = getChannel().stream().filter(item -> item.equals(channel)).findFirst().orElse(null);
+        Channel exist = getChannel().stream().filter(item -> item != null && item.equals(channel)).findFirst().orElse(null);
         if (exist != null) return exist;
         getChannel().add(channel);
         return channel;
     }
 
     public Channel current() {
-        return getChannel().get(getPosition()).group(this);
+        List<Channel> items = getChannel();
+        if (items.isEmpty()) return null;
+        // Position defaults to -1 and can go stale when a group
+        // shrinks; clamp instead of IndexOutOfBoundsException.
+        int position = Math.max(0, Math.min(getPosition(), items.size() - 1));
+        setPosition(position);
+        Channel channel = items.get(position);
+        return channel == null ? null : channel.group(this);
     }
 
     public Group trans() {

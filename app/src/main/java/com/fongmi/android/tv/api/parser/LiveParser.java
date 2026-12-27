@@ -41,20 +41,36 @@ public class LiveParser {
     private static final Pattern NAME = Pattern.compile(".*,(.+?)$");
 
     private static String extract(String line, Pattern pattern) {
+        if (line == null) return "";
         Matcher matcher = pattern.matcher(line.trim());
-        if (matcher.matches()) return matcher.group(1).trim();
+        if (matcher.matches() && matcher.group(1) != null) return matcher.group(1).trim();
         return "";
     }
 
     private static String extract(String line, String... keywords) {
-        String[] splits = line.split(" ");
-        for (String split : splits) for (String keyword : keywords) if (split.contains(keyword)) return split.split("=")[1].replace("\"", "");
+        if (line == null) return "";
+        for (String split : line.split(" ")) {
+            for (String keyword : keywords) {
+                if (!split.contains(keyword)) continue;
+                // A token may contain the keyword without a value
+                // (e.g. a trailing "tvg-url=" or the word inside
+                // another attribute); split("=")[1] threw
+                // ArrayIndexOutOfBoundsException for those.
+                int index = split.indexOf('=');
+                if (index >= 0) return split.substring(index + 1).replace("\"", "");
+            }
+        }
         return "";
+    }
+
+    private static String stripBom(String text) {
+        if (text == null) return "";
+        return text.startsWith("\uFEFF") ? text.substring(1) : text;
     }
 
     public static void start(Live live) throws Exception {
         if (!live.getGroups().isEmpty()) return;
-        String text = getText(live);
+        String text = stripBom(getText(live));
         if (Json.isArray(text)) json(live, text);
         else text(live, text);
     }
@@ -67,7 +83,7 @@ public class LiveParser {
         if (!url.startsWith("http")) return "";
         Map<String, String> headers = live.getHeaders();
         try (Response response = OkHttp.newCall(url, headers, Auth.Context.NONE).execute()) {
-            String text = response.body().string();
+            String text = response.body() == null ? "" : response.body().string();
             if (live.getUrl().startsWith("proxy://") && !response.isSuccessful()) throw new ExtractException(text);
             if (response.isSuccessful()) live.setAuth(Auth.capture(live.getUrl(), headers, response.request().url().toString(), response.request().header(HttpHeaders.AUTHORIZATION)));
             return text;
@@ -76,6 +92,9 @@ public class LiveParser {
 
     public static void text(Live live, String text) {
         if (!live.getGroups().isEmpty()) return;
+        // A spider/decoder may hand back null; M3U.matcher(null)
+        // crashed the import instead of yielding an empty list.
+        text = stripBom(text);
         if (M3U.matcher(text).find()) m3u(live, text);
         else txt(live, text);
         apply(live);
@@ -88,9 +107,20 @@ public class LiveParser {
 
     private static void apply(Live live) {
         int number = 0;
+        // JSON sources can carry null groups/channels/urls; drop
+        // them here so adapters and EPG binding never dereference
+        // a null element later on the main thread.
+        live.getGroups().removeIf(group -> group == null);
         for (Group group : live.getGroups()) {
+            group.getChannel().removeIf(channel -> channel == null);
             for (Channel channel : group.trans().getChannel()) {
+                channel.getUrls().removeIf(url -> url == null);
                 if (channel.getNumber().isEmpty()) channel.setNumber(++number);
+                // Establish the group back-reference at parse time:
+                // keep-position saving and the EPG panel dereference
+                // channel.getGroup() without a null check, and only
+                // the click/current() paths used to set it.
+                channel.group(group);
                 channel.trans().live(live);
             }
         }
@@ -101,8 +131,12 @@ public class LiveParser {
         Catchup catchup = Catchup.create();
         Channel channel = Channel.create("");
         text = text.replace("\r\n", "\n").replace("\r", "");
-        for (String line : text.split("\n")) {
+        for (String raw : text.split("\n")) {
             if (Thread.interrupted()) break;
+            // Tolerate leading whitespace/BOM per line; otherwise
+            // an indented #EXTINF fell into the URL branch and its
+            // stream was attached to the previous channel.
+            String line = stripBom(raw.trim());
             if (setting.find(line)) {
                 setting.check(line);
             } else if (line.startsWith("#EXTM3U")) {
@@ -113,16 +147,24 @@ public class LiveParser {
             } else if (line.startsWith("#EXTINF:")) {
                 Group group = live.find(Group.create(extract(line, GROUP), live.isPass()));
                 channel = group.find(Channel.create(extract(line, NAME)));
-                channel.setUa(extract(line, HTTP_USER_AGENT));
-                channel.setTvgName(extract(line, TVG_NAME));
-                channel.setNumber(extract(line, TVG_CHNO));
-                channel.setLogo(extract(line, TVG_LOGO));
-                channel.setTvgId(extract(line, TVG_ID));
-                channel.setCatchup(Catchup.decide(getCatchup(line), catchup));
+                // A repeated EXTINF for the same channel (extra
+                // lines) must not wipe metadata with empty values.
+                String ua = extract(line, HTTP_USER_AGENT);
+                String tvgName = extract(line, TVG_NAME);
+                String number = extract(line, TVG_CHNO);
+                String logo = extract(line, TVG_LOGO);
+                String tvgId = extract(line, TVG_ID);
+                if (!ua.isEmpty()) channel.setUa(ua);
+                if (!tvgName.isEmpty()) channel.setTvgName(tvgName);
+                if (!number.isEmpty()) channel.setNumber(number);
+                if (!logo.isEmpty()) channel.setLogo(logo);
+                if (!tvgId.isEmpty()) channel.setTvgId(tvgId);
+                Catchup decided = Catchup.decide(getCatchup(line), catchup);
+                if (decided != null) channel.setCatchup(decided);
             } else if (!line.startsWith("#") && line.contains("://")) {
                 String[] parts = line.split("\\|", 2);
                 if (parts.length > 1) setting.headers(parts[1]);
-                channel.getUrls().add(parts[0]);
+                channel.getUrls().add(parts[0].trim());
                 setting.copy(channel).clear();
             }
         }
@@ -164,7 +206,7 @@ public class LiveParser {
                 for (String url : split[1].split("#")) {
                     String[] parts = url.split("\\|", 2);
                     if (parts.length > 1) setting.headers(parts[1]);
-                    channel.getUrls().add(parts[0]);
+                    channel.getUrls().add(parts[0].trim());
                     setting.copy(channel);
                 }
             }

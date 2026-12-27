@@ -57,6 +57,7 @@ public class EpgParser {
     private static final Comparator<EpgData> START_TIME = Comparator.comparingLong(EpgData::getStartTime);
 
     private static OffsetDateTime parseFull(String source, ZoneId zoneId) {
+        if (source == null || zoneId == null) return null;
         try {
             Matcher matcher = XML_TIME.matcher(source.trim());
             if (!matcher.matches()) return null;
@@ -91,6 +92,7 @@ public class EpgParser {
     }
 
     public static Map<String, Epg> getEpgDays(String xml, String key, ZoneId zoneId) {
+        if (xml == null || key == null || zoneId == null) return Map.of();
         try {
             XmlData data = parseXmlData(NodeBuilder.read(new StringReader(xml)));
             Map<String, Set<String>> channels = mapEpgChannels(data, key);
@@ -108,7 +110,7 @@ public class EpgParser {
     }
 
     private static boolean hasDisplayName(XmlData data, String key) {
-        return data.channels.values().stream().flatMap(List::stream).flatMap(channel -> channel.getDisplayName().stream()).anyMatch(name -> name.getText().equals(key));
+        return data.channels.values().stream().flatMap(List::stream).flatMap(channel -> channel.getDisplayName().stream()).anyMatch(name -> name != null && name.getText().equals(key));
     }
 
     private static XmlData loadXml(String url, File file) throws Exception {
@@ -172,7 +174,8 @@ public class EpgParser {
 
     private static Map<String, Set<String>> prepareLiveChannels(Live live) {
         Map<String, Set<String>> map = new HashMap<>();
-        List<Channel> channels = live.getGroups().stream().flatMap(group -> group.getChannel().stream()).toList();
+        List<Channel> channels = live.getGroups().stream().filter(group -> group != null)
+                .flatMap(group -> group.getChannel().stream()).filter(channel -> channel != null).toList();
         for (Channel channel : channels) if (!channel.getTvgId().isEmpty()) map.put(channel.getTvgId(), Set.of(channel.getTvgId()));
         Set<String> ids = new HashSet<>(map.keySet());
         for (Channel channel : channels) addChannelAliases(map, ids, channel);
@@ -261,7 +264,7 @@ public class EpgParser {
         if (direct != null && direct.contains(xmlId)) return direct;
         Set<String> targets = new LinkedHashSet<>();
         if (direct != null) targets.addAll(direct);
-        for (Tv.Channel channel : data.channels.getOrDefault(xmlId, List.of())) for (Tv.DisplayName name : channel.getDisplayName()) targets.addAll(liveChannels.getOrDefault(name.getText(), Set.of()));
+        for (Tv.Channel channel : data.channels.getOrDefault(xmlId, List.of())) for (Tv.DisplayName name : channel.getDisplayName()) if (name != null) targets.addAll(liveChannels.getOrDefault(name.getText(), Set.of()));
         targets.removeIf(data.ids::contains);
         return targets;
     }
@@ -273,7 +276,9 @@ public class EpgParser {
         int withEpg = 0;
         int withoutEpg = 0;
         for (Group group : live.getGroups()) {
+            if (group == null) continue;
             for (Channel channel : group.getChannel()) {
+                if (channel == null) continue;
                 if (bindChannel(channel, epgMap, result.srcMap)) withEpg++;
                 else withoutEpg++;
             }
@@ -301,6 +306,7 @@ public class EpgParser {
         List<EpgData> entries = new ArrayList<>();
         for (Tv.Programme programme : programmes) {
             checkInterrupted();
+            if (programme == null) continue;
             EpgData entry = parseProgramme(programme, zoneId);
             if (entry != null) entries.add(entry);
         }
@@ -342,8 +348,9 @@ public class EpgParser {
         final Set<String> ids;
 
         public XmlData(Tv tv) {
-            this.channels = tv.getChannel().stream().collect(Collectors.groupingBy(Tv.Channel::getId, LinkedHashMap::new, Collectors.toList()));
-            this.programmes = tv.getProgramme().stream().collect(Collectors.groupingBy(Tv.Programme::getChannel, LinkedHashMap::new, Collectors.toList()));
+            if (tv == null) tv = new Tv();
+            this.channels = tv.getChannel().stream().filter(channel -> channel != null).collect(Collectors.groupingBy(Tv.Channel::getId, LinkedHashMap::new, Collectors.toList()));
+            this.programmes = tv.getProgramme().stream().filter(programme -> programme != null).collect(Collectors.groupingBy(Tv.Programme::getChannel, LinkedHashMap::new, Collectors.toList()));
             this.ids = new LinkedHashSet<>(channels.keySet());
             this.ids.addAll(programmes.keySet());
         }

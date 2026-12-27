@@ -15,6 +15,7 @@ import com.fongmi.android.tv.databinding.AdapterEpgDataBinding;
 import com.fongmi.android.tv.utils.EpgLayout;
 
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
@@ -26,13 +27,36 @@ public abstract class BaseEpgDataAdapter extends RecyclerView.Adapter<BaseEpgDat
     private LocalDate today;
     private long catchupStart;
     private EpgData selected;
+    private RecyclerView recyclerView;
+    private int generation;
 
     protected BaseEpgDataAdapter(Consumer<EpgData> onClick) {
         this.onClick = onClick;
     }
 
     public void setEpg(Epg epg, LocalDate today, long catchupStart, @Nullable EpgData selected) {
-        List<EpgData> next = epg.getList();
+        int gen = ++generation;
+        // EPG lands asynchronously seconds after a zap/import,
+        // possibly while this list is mid-layout/scroll (guide
+        // open): dispatching DiffUtil updates then throws
+        // "Cannot call this method while RecyclerView is
+        // computing a layout". Defer the whole update; a newer
+        // setEpg/clear supersedes the deferred one by generation.
+        if (recyclerView != null && recyclerView.isComputingLayout()) {
+            postWhenIdle(gen, () -> applyEpg(epg, today, catchupStart, selected));
+            return;
+        }
+        applyEpg(epg, today, catchupStart, selected);
+    }
+
+    private void applyEpg(Epg epg, LocalDate today, long catchupStart, @Nullable EpgData selected) {
+        // Copy: epg.getList() is the producer's live list, and
+        // the loader may keep mutating/sorting it after handing
+        // it over, which corrupts the adapter's item count
+        // ("Inconsistency detected"). Drop null rows as well:
+        // a single null programme NPE'd the selection loop.
+        List<EpgData> next = new ArrayList<>();
+        if (epg != null) for (EpgData item : epg.getList()) if (item != null) next.add(item);
         DiffUtil.DiffResult diff = calculateDiff(next, today, catchupStart, selected);
         this.items = next;
         this.today = today;
@@ -44,7 +68,7 @@ public abstract class BaseEpgDataAdapter extends RecyclerView.Adapter<BaseEpgDat
 
     private DiffUtil.DiffResult calculateDiff(List<EpgData> next, LocalDate today, long catchupStart, @Nullable EpgData selected) {
         List<EpgData> previous = items;
-        boolean dateChanged = !today.equals(this.today);
+        boolean dateChanged = today == null ? this.today != null : !today.equals(this.today);
         long previousStart = this.catchupStart;
         EpgData previousSelection = this.selected;
         return DiffUtil.calculateDiff(new DiffUtil.Callback() {
@@ -75,10 +99,39 @@ public abstract class BaseEpgDataAdapter extends RecyclerView.Adapter<BaseEpgDat
     }
 
     public void clear() {
+        int gen = ++generation;
+        if (recyclerView != null && recyclerView.isComputingLayout()) {
+            postWhenIdle(gen, this::clearNow);
+            return;
+        }
+        clearNow();
+    }
+
+    private void postWhenIdle(int gen, Runnable action) {
+        RecyclerView view = recyclerView;
+        if (view == null) return;
+        view.post(() -> {
+            if (gen != generation) return;
+            if (view.isComputingLayout()) postWhenIdle(gen, action);
+            else action.run();
+        });
+    }
+
+    private void clearNow() {
         int size = items.size();
         items = Collections.emptyList();
         selected = null;
         if (size > 0) notifyItemRangeRemoved(0, size);
+    }
+
+    @Override
+    public void onAttachedToRecyclerView(@NonNull RecyclerView recyclerView) {
+        this.recyclerView = recyclerView;
+    }
+
+    @Override
+    public void onDetachedFromRecyclerView(@NonNull RecyclerView recyclerView) {
+        if (this.recyclerView == recyclerView) this.recyclerView = null;
     }
 
     public void setSelected(@Nullable EpgData selected) {
@@ -106,7 +159,7 @@ public abstract class BaseEpgDataAdapter extends RecyclerView.Adapter<BaseEpgDat
     }
 
     private void onClick(int position) {
-        if (position == RecyclerView.NO_POSITION) return;
+        if (position < 0 || position >= items.size()) return;
         EpgData item = items.get(position);
         item.setSelected(selected);
         if (!item.isFuture()) onClick.accept(item);
@@ -123,6 +176,7 @@ public abstract class BaseEpgDataAdapter extends RecyclerView.Adapter<BaseEpgDat
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position, @NonNull List<Object> payloads) {
+        if (position < 0 || position >= items.size()) return;
         if (!payloads.isEmpty() && payloads.stream().allMatch(Boolean.TRUE::equals)) holder.itemView.setSelected(items.get(position).equals(selected));
         else onBindViewHolder(holder, position);
     }

@@ -110,7 +110,9 @@ public class Channel {
     }
 
     public void setUrls(List<String> urls) {
-        this.urls = urls;
+        // Copy: a keep-copy sharing the original list let line
+        // merges mutate (and duplicate into) the source channel.
+        this.urls = urls == null ? null : new ArrayList<>(urls);
     }
 
     public String getNumber() {
@@ -243,7 +245,9 @@ public class Channel {
     }
 
     public void setHeader(Map<String, String> header) {
-        this.header = header;
+        // Copy: txt parsing reuses one Setting map across channels,
+        // so sharing leaked later headers into earlier channels.
+        this.header = header == null ? null : new HashMap<>(header);
     }
 
     public Integer getParse() {
@@ -275,16 +279,19 @@ public class Channel {
     }
 
     public synchronized void setData(Epg data) {
+        if (data == null) return;
         List<Epg> days = new ArrayList<>(getDataList());
-        days.removeIf(epg -> epg.equal(data.getDate()));
+        days.removeIf(epg -> epg == null || epg.equal(data.getDate()));
         days.add(data);
         dataList = days;
     }
 
     public synchronized void setXmlData(Collection<Epg> days, boolean replace) {
+        if (days == null) return;
         Map<String, Epg> merged = new LinkedHashMap<>();
-        for (Epg epg : getDataList()) merged.put(epg.getDate(), epg);
+        for (Epg epg : getDataList()) if (epg != null) merged.put(epg.getDate(), epg);
         for (Epg epg : days) {
+            if (epg == null) continue;
             if (replace) merged.put(epg.getDate(), epg);
             else merged.putIfAbsent(epg.getDate(), epg);
         }
@@ -313,8 +320,10 @@ public class Channel {
         boolean showHistory = guide && getEpgHistoryDays() > 0;
         Set<EpgData> programs = new LinkedHashSet<>();
         for (Epg epg : getDataList()) {
-            if (guide && epg.isXml()) programs.addAll(epg.getList());
-            else addPrograms(programs, epg, date, midnight, nextMidnight, guideEnd, showHistory);
+            if (epg == null) continue;
+            if (guide && epg.isXml()) {
+                for (EpgData item : epg.getList()) if (item != null) programs.add(item);
+            } else addPrograms(programs, epg, date, midnight, nextMidnight, guideEnd, showHistory);
         }
         Epg result = Epg.create(getTvgId(), date);
         result.getList().addAll(programs);
@@ -325,8 +334,9 @@ public class Channel {
     private static void addPrograms(Set<EpgData> programs, Epg epg, String date, long midnight, long nextMidnight, long guideEnd, boolean showHistory) {
         List<EpgData> entries = epg.getList();
         boolean headerToday = epg.equal(date);
-        boolean includeHistory = showHistory || headerToday || entries.stream().anyMatch(item -> startsWithin(item, midnight, nextMidnight));
+        boolean includeHistory = showHistory || headerToday || entries.stream().anyMatch(item -> item != null && startsWithin(item, midnight, nextMidnight));
         for (EpgData item : entries) {
+            if (item == null) continue;
             boolean include = item.isValidRange() ? item.getStartTime() < guideEnd && (includeHistory || item.getEndTime() > midnight) : headerToday;
             if (include) programs.add(item);
         }
@@ -342,7 +352,7 @@ public class Channel {
     }
 
     public synchronized void setDataList(List<Epg> list) {
-        this.dataList = new ArrayList<>(list);
+        this.dataList = list == null ? new ArrayList<>() : new ArrayList<>(list);
     }
 
     public int getIndex() {
@@ -354,13 +364,20 @@ public class Channel {
     }
 
     public void setIndex(String line) {
+        if (line == null) return;
         for (int i = 0; i < getUrls().size(); i++) {
             String url = getUrls().get(i);
-            if (url.equals(line) || (url.contains("$") && line.equals(url.split("\\$")[0]))) {
+            if (url != null && (url.equals(line) || (url.contains("$") && line.equals(url.split("\\$")[0])))) {
                 setIndex(i);
                 break;
             }
         }
+    }
+
+    private int safeIndex() {
+        // Index can outlive a shorter line list (re-import, keep
+        // restore); clamp instead of IndexOutOfBoundsException.
+        return getUrls().isEmpty() ? 0 : Math.min(getIndex(), getUrls().size() - 1);
     }
 
     public boolean isSelected() {
@@ -372,7 +389,7 @@ public class Channel {
     }
 
     public void setSelected(Channel item) {
-        this.selected = item.equals(this);
+        this.selected = item != null && item.equals(this);
     }
 
     public int getLineVisible() {
@@ -393,7 +410,8 @@ public class Channel {
 
     public String getCurrent() {
         if (getUrls().isEmpty()) return "";
-        String url = getUrls().get(getIndex());
+        String url = getUrls().get(safeIndex());
+        if (url == null) return "";
         return (getDrm() != null) ? url : url.split("\\$")[0];
     }
 
@@ -402,7 +420,7 @@ public class Channel {
     }
 
     public boolean isLast() {
-        return getUrls().isEmpty() || getIndex() == getUrls().size() - 1;
+        return getUrls().isEmpty() || safeIndex() == getUrls().size() - 1;
     }
 
     public boolean isRtsp() {
@@ -422,9 +440,10 @@ public class Channel {
 
     public String getLine() {
         if (getUrls().size() <= 1) return "";
-        String[] sp = getUrls().get(getIndex()).split("\\$");
+        String url = getUrls().get(safeIndex());
+        String[] sp = url == null ? new String[0] : url.split("\\$");
         if (sp.length > 1 && !sp[1].isEmpty()) return sp[1];
-        return ResUtil.getString(R.string.live_line, getIndex() + 1);
+        return ResUtil.getString(R.string.live_line, safeIndex() + 1);
     }
 
     public Channel group(Group group) {
@@ -433,6 +452,7 @@ public class Channel {
     }
 
     public void live(Live live) {
+        if (live == null) return;
         auth = live.getAuth();
         if (!live.getUa().isEmpty() && getUa().isEmpty()) setUa(live.getUa());
         if (!live.getClick().isEmpty() && getClick().isEmpty()) setClick(live.getClick());
@@ -476,6 +496,8 @@ public class Channel {
         epg = item.getEpg();
         epgFromLive = item.epgFromLive;
         auth = item.auth;
+        group = item.group;
+        index = item.index;
         setUa(item.getUa());
         return this;
     }

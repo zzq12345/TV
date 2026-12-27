@@ -25,13 +25,15 @@ public class GroupAdapter extends RecyclerView.Adapter<GroupAdapter.ViewHolder> 
 
     public void addAll(List<Group> items) {
         mItems.clear();
-        mItems.addAll(items);
+        if (items != null) for (Group item : items) if (item != null) mItems.add(item);
         notifyDataSetChanged();
     }
 
     public void add(int position, Group item) {
-        mItems.add(position, item);
-        notifyItemInserted(position);
+        if (item == null) return;
+        int index = Math.max(0, Math.min(position, mItems.size()));
+        mItems.add(index, item);
+        notifyItemInserted(index);
     }
 
     public void clear() {

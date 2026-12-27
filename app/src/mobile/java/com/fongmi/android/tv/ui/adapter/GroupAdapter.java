@@ -36,11 +36,12 @@ public class GroupAdapter extends RecyclerView.Adapter<GroupAdapter.ViewHolder> 
 
     public void addAll(List<Group> items) {
         mItems.clear();
-        mItems.addAll(items);
+        if (items != null) for (Group item : items) if (item != null) mItems.add(item);
         notifyDataSetChanged();
     }
 
     public void add(Group item) {
+        if (item == null) return;
         mItems.add(item);
         notifyItemInserted(getItemCount() - 1);
     }
@@ -64,7 +65,10 @@ public class GroupAdapter extends RecyclerView.Adapter<GroupAdapter.ViewHolder> 
 
     public void setSelected(int position) {
         for (int i = 0; i < mItems.size(); i++) updateSelection(i, i == position);
-        listener.setWidth(mItems.get(position));
+        // indexOf() yields -1 when the channel's group is not in
+        // the visible list (hidden group, or a stale group after
+        // re-importing a playlist): get(-1) crashed here.
+        if (position >= 0 && position < mItems.size()) listener.setWidth(mItems.get(position));
     }
 
     private void updateSelection(int position, boolean shouldSelect) {
@@ -95,6 +99,7 @@ public class GroupAdapter extends RecyclerView.Adapter<GroupAdapter.ViewHolder> 
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position, @NonNull List<Object> payloads) {
+        if (position < 0 || position >= mItems.size()) return;
         if (!payloads.isEmpty() && payloads.stream().allMatch(Boolean.TRUE::equals)) holder.binding.getRoot().setSelected(mItems.get(position).isSelected());
         else onBindViewHolder(holder, position);
     }

@@ -25,7 +25,7 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.ViewHold
 
     public void addAll(List<Channel> items) {
         mItems.clear();
-        mItems.addAll(items);
+        if (items != null) for (Channel item : items) if (item != null) mItems.add(item);
         notifyDataSetChanged();
     }
 
@@ -51,7 +51,10 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.ViewHold
 
     private void updateSelection(int position, Channel selected) {
         Channel item = mItems.get(position);
-        boolean shouldSelect = selected.equals(item);
+        // selected is null after a reset/import while the delayed
+        // setSelected runnable is still queued: deselect all
+        // instead of NPE-ing on selected.equals(item).
+        boolean shouldSelect = item.equals(selected);
         if (item.isSelected() == shouldSelect) return;
         item.setSelected(shouldSelect);
         notifyItemChanged(position, Boolean.TRUE);
@@ -83,13 +86,19 @@ public class ChannelAdapter extends RecyclerView.Adapter<ChannelAdapter.ViewHold
 
     @Override
     public void onBindViewHolder(@NonNull ViewHolder holder, int position, @NonNull List<Object> payloads) {
+        if (position < 0 || position >= mItems.size()) return;
         if (!payloads.isEmpty() && payloads.stream().allMatch(Boolean.TRUE::equals)) holder.binding.getRoot().setSelected(mItems.get(position).isSelected());
         else onBindViewHolder(holder, position);
     }
 
     @Override
     public void onViewRecycled(@NonNull ViewHolder holder) {
-        Glide.with(holder.binding.logo).clear(holder.binding.logo);
+        // Glide.with(view) throws once the hosting activity is
+        // destroyed; recycling can still run during teardown.
+        try {
+            Glide.with(holder.binding.logo).clear(holder.binding.logo);
+        } catch (Throwable ignored) {
+        }
     }
 
     public interface OnClickListener {

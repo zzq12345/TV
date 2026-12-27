@@ -46,6 +46,8 @@ public class Catchup {
     }
 
     public static Catchup decide(Catchup major, Catchup minor) {
+        if (major == null) major = new Catchup();
+        if (minor == null) minor = new Catchup();
         Catchup template = major.isEmpty() ? minor : major;
         String days = TextUtils.isEmpty(major.days) ? minor.days : major.days;
         if (template.isEmpty() && TextUtils.isEmpty(days)) return null;
@@ -105,6 +107,7 @@ public class Catchup {
     }
 
     public boolean match(String url) {
+        if (url == null) return false;
         String regex = getRegex();
         if (url.contains(regex)) return true;
         try {
@@ -125,12 +128,26 @@ public class Catchup {
 
     private String append(String url, String result) {
         String[] splits = getReplace().split(",", 2);
-        if (splits.length == 2) url = url.replaceAll(splits[0], splits[1]);
-        if (!TextUtils.isEmpty(URI.create(url).getQuery())) result = result.replace("?", "&");
+        if (splits.length == 2) {
+            try {
+                url = url.replaceAll(splits[0], splits[1]);
+            } catch (PatternSyntaxException e) {
+                Log.w(Catchup.class.getSimpleName(), "Invalid catchup replace regex");
+            }
+        }
+        try {
+            if (!TextUtils.isEmpty(URI.create(url).getQuery())) result = result.replace("?", "&");
+        } catch (IllegalArgumentException e) {
+            // Stream URLs with spaces/illegal chars are common in
+            // imported lists; URI.create threw and killed catchup.
+            if (url.contains("?")) result = result.replace("?", "&");
+        }
         return url + result;
     }
 
     public String format(String url, EpgData data) {
+        if (url == null) url = "";
+        if (data == null) return url;
         String result = getSource();
         Matcher matcher = TOKEN_PATTERN.matcher(result);
         while (matcher.find()) result = result.replace(matcher.group(1), format(matcher.group(1), data.getStartTime(), data.getEndTime()));
@@ -142,7 +159,12 @@ public class Catchup {
         if (utc) fmt = fmt.substring(0, fmt.length() - 4);
         if (fmt.equals("timestamp")) return String.valueOf(millis / 1000);
         ZoneId zoneId = utc ? ZoneId.of("UTC") : ZoneId.systemDefault();
-        return DateTimeFormatter.ofPattern(fmt, Locale.getDefault()).format(Instant.ofEpochMilli(millis).atZone(zoneId));
+        try {
+            return DateTimeFormatter.ofPattern(fmt, Locale.getDefault()).format(Instant.ofEpochMilli(millis).atZone(zoneId));
+        } catch (IllegalArgumentException e) {
+            Log.w(Catchup.class.getSimpleName(), "Invalid catchup time format");
+            return "";
+        }
     }
 
     private String format(String group, long start, long end) {

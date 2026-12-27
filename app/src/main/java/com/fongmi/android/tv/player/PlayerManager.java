@@ -512,10 +512,10 @@ public class PlayerManager implements ParseCallback {
     }
 
     public void setMetadata(@NonNull MediaMetadata metadata) {
-        if (spec == null || metadata.equals(spec.getMetadata())) return;
+        if (spec == null || metadata == null || metadata.equals(spec.getMetadata())) return;
         spec.setMetadata(metadata);
         if (playbackSource != null) publishPlaybackSource();
-        if (TextUtils.isEmpty(spec.getUrl())) return;
+        if (TextUtils.isEmpty(spec.getUrl()) || player == null) return;
         MediaItem current = player.getCurrentMediaItem();
         if (current != null) player.replaceMediaItem(player.getCurrentMediaItemIndex(), current.buildUpon().setMediaMetadata(metadata).build());
     }
@@ -2067,6 +2067,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     public void play() {
+        if (player == null) return;
         if (nativeActive) {
             // Keep the (stopped) Exo player's playWhenReady in sync:
             // it is the state the session/UI read, and the native
@@ -2082,6 +2083,7 @@ public class PlayerManager implements ParseCallback {
     }
 
     public void pause() {
+        if (player == null) return;
         if (nativeActive) {
             player.pause();
             nativeLive.pause();
@@ -2114,8 +2116,10 @@ public class PlayerManager implements ParseCallback {
         endSpeedPress();
         boolean preservePreload = episodeTransition && preloadRequest != null;
         preloadRequest = null;
-        if (preservePreload) engine.stopForEpisodeTransition();
-        else engine.stop();
+        if (engine != null) {
+            if (preservePreload) engine.stopForEpisodeTransition();
+            else engine.stop();
+        }
         stopParse();
     }
 
@@ -2132,6 +2136,7 @@ public class PlayerManager implements ParseCallback {
         endSpeedPress();
         stopParse();
         clearPreload();
+        if (player == null) return;
         player.clearMediaItems();
         applySpeed(CustomSetting.getPlaySpeed());
         setDanmakuConfig(DanmakuSetting.getConfig());
@@ -2276,9 +2281,9 @@ public class PlayerManager implements ParseCallback {
 
     public void resetTrack() {
         invalidateSubtitleTranslationSelection();
-        engine.cancelPendingSubtitleSelection();
+        if (engine != null) engine.cancelPendingSubtitleSelection();
         trackSelectionRestorer.clear();
-        TrackSelectionUtil.resetTrackSelections(player);
+        if (player != null) TrackSelectionUtil.resetTrackSelections(player);
         refreshPreloadAudioSelection();
     }
 
@@ -2482,7 +2487,7 @@ public class PlayerManager implements ParseCallback {
         // Before the first frame the startup/first-frame watchdogs
         // own recovery inside the tune budget; the 15s rebuffer
         // watchdog must not stack on top of a READY-but-black tune.
-        if (!liveTuneReady || (!firstFrameRendered && hasVideoGroup()) || !isFastFailLive() || !player.getPlayWhenReady()) return;
+        if (!liveTuneReady || player == null || (!firstFrameRendered && hasVideoGroup()) || !isFastFailLive() || !player.getPlayWhenReady()) return;
         startupDeadlineMs = 0;
         startupTimeout.start(player, LIVE_REBUFFER_WATCHDOG_MS, this::onPlayTimeout);
     }
@@ -2586,12 +2591,12 @@ public class PlayerManager implements ParseCallback {
         advanceSubtitleSelectionRevision();
         cancelSubtitleTranslation();
         PlayerEngine old = engine;
-        player.removeListener(listener);
-        old.removeListener(engineListener);
+        if (player != null) player.removeListener(listener);
+        if (old != null) old.removeListener(engineListener);
         engine = replacement;
         engine.addListener(engineListener);
         setPlayer(engine.getPlayer());
-        old.release();
+        if (old != null) old.release();
     }
 
     public boolean browse(Result result, String key, MediaMetadata metadata, long startPositionMs) {
@@ -2675,6 +2680,10 @@ public class PlayerManager implements ParseCallback {
     }
 
     private void startMediaItem(long timeout, long startPositionMs, boolean newMedia, boolean prepare) {
+        if (spec == null || player == null || engine == null) {
+            browsePreparing = false;
+            return;
+        }
         if (!ConcatenatingUrl.isValid(spec.getUrl())) {
             browsePreparing = false;
             callback.onError(ResUtil.getString(R.string.error_play_url));
@@ -2888,6 +2897,7 @@ public class PlayerManager implements ParseCallback {
                 if (nativeGlobalOnly) NativeLiveRoute.recordNativeFailureRound(spec);
                 else NativeLiveRoute.learnFailure(spec, NativeLiveRoute.ENGINE_NATIVE);
                 nativeGlobalOnly = false;
+                if (engine == null || player == null) return;
                 Log.w("NativeLive", "falling back to Exo, no error card");
                 // Inherit the user's play intent: a channel paused
                 // (or backgrounded) during the native attempt must
@@ -3012,6 +3022,7 @@ public class PlayerManager implements ParseCallback {
             Log.w("TV-Playback", "event=interlaceAutoTunnelingFailed code=" + e.getErrorCodeName() + " retryPlain=false");
             return false;
         }
+        if (player == null) return false;
         Log.w("TV-Playback", "event=interlaceAutoTunnelingFailed code=" + e.getErrorCodeName() + " retryPlain=true");
         player.prepare();
         watchPreparation(Constant.TIMEOUT_PLAY);
@@ -3611,7 +3622,7 @@ public class PlayerManager implements ParseCallback {
             cancelSubtitleTranslation();
             PlaybackLog.recordError(PlaybackLog.captureForError(PlayerManager.this), e);
             if (LogSession.get().isRunning()) Log.e("TV-Playback", "player=" + Integer.toHexString(System.identityHashCode(player)) + " event=playerError playbackId=" + playbackId + " attempt=" + playbackAttempt + " code=" + e.getErrorCodeName());
-            if (spec == null) return;
+            if (spec == null || engine == null) return;
             if (recoverFromAutoTunnelError(e)) return;
             clearPreload();
             if (engine.getType() == PlayerEngine.Type.MPV && e.errorCode == PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED) {

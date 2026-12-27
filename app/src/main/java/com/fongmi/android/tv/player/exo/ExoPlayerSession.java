@@ -105,8 +105,8 @@ final class ExoPlayerSession {
         this.decoderManager = new DecoderManager(audioMode, videoMode);
         String audioDecoder = PlayerSetting.getPreferredDecoderName(PlayerSetting.ENGINE_EXO, C.TRACK_TYPE_AUDIO);
         String videoDecoder = PlayerSetting.getPreferredDecoderName(PlayerSetting.ENGINE_EXO, C.TRACK_TYPE_VIDEO);
-        if (!audioDecoder.isEmpty()) preferredDecoders.set(C.TRACK_TYPE_AUDIO, audioDecoder);
-        if (!videoDecoder.isEmpty()) preferredDecoders.set(C.TRACK_TYPE_VIDEO, videoDecoder);
+        if (audioDecoder != null && !audioDecoder.isEmpty()) preferredDecoders.set(C.TRACK_TYPE_AUDIO, audioDecoder);
+        if (videoDecoder != null && !videoDecoder.isEmpty()) preferredDecoders.set(C.TRACK_TYPE_VIDEO, videoDecoder);
         // Degraded: upstream also calls
         // decoderManager.setTunnelingEnabled(...); the shim has no
         // such method, so tunneling keeps being applied per track
@@ -150,13 +150,16 @@ final class ExoPlayerSession {
     }
 
     void setPreferredDecoderName(@C.TrackType int trackType, String name) {
+        if (name == null) name = "";
         if (name.equals(preferredDecoders.get(trackType))) return;
         preferredDecoders.set(trackType, name);
         // Re-evaluate track selections; a running MediaCodec
         // renderer still only picks the new codec up when it is
         // recreated (format change / re-prepare) -- public media3
         // has no force-recreate API. See ExoPlayerEngine.
-        for (DecodeTrackSelector selector : trackSelectors) selector.invalidateTrackSelections();
+        for (DecodeTrackSelector selector : new ArrayList<>(trackSelectors)) {
+            if (selector != null) selector.invalidateTrackSelections();
+        }
     }
 
     FfmpegMotionInterpolationController motionController() {
@@ -227,11 +230,21 @@ final class ExoPlayerSession {
     }
 
     private void applyTunneling(boolean enabled) {
-        for (DecodeTrackSelector selector : trackSelectors) selector.setParameters(selector.buildUponParameters().setTunnelingEnabled(enabled));
+        // Snapshot: createTrackSelector can run on a preload
+        // thread while this runs on the main thread; iterating the
+        // live list could throw ConcurrentModificationException
+        // (or read a null slot) mid-zap.
+        for (DecodeTrackSelector selector : new ArrayList<>(trackSelectors)) {
+            if (selector != null) selector.setParameters(selector.buildUponParameters().setTunnelingEnabled(enabled));
+        }
     }
 
     private boolean isTunnelingEnabled() {
-        return ((DefaultTrackSelector.Parameters) player.getTrackSelectionParameters()).tunnelingEnabled;
+        // Plain TrackSelectionParameters can land here (e.g. set
+        // through the media session by an external controller);
+        // casting blindly crashed the next zap's rebuild check.
+        return player.getTrackSelectionParameters() instanceof DefaultTrackSelector.Parameters parameters
+                && parameters.tunnelingEnabled;
     }
 
     private DecodeTrackSelector createTrackSelector() {

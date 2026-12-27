@@ -181,7 +181,7 @@ public class Live {
     }
 
     public void setExt(String ext) {
-        this.ext = ext.trim();
+        this.ext = ext == null ? null : ext.trim();
     }
 
     public String getJar() {
@@ -293,7 +293,7 @@ public class Live {
     }
 
     public void setSelected(Live item) {
-        this.selected = item.equals(this);
+        this.selected = item != null && item.equals(this);
     }
 
     public int getWidth() {
@@ -320,7 +320,8 @@ public class Live {
     }
 
     public Group find(Group item) {
-        for (Group group : getGroups()) if (group.getName().equals(item.getName())) return group;
+        if (item == null) return null;
+        for (Group group : getGroups()) if (group != null && group.getName().equals(item.getName())) return group;
         getGroups().add(item);
         return item;
     }
@@ -345,7 +346,13 @@ public class Live {
     }
 
     public Live keep(Channel channel) {
-        setKeep(channel.getGroup().getName() + AppDatabase.SYMBOL + channel.getName() + AppDatabase.SYMBOL + channel.getCurrent());
+        if (channel == null) return this;
+        // Group back-reference is not set on every path (config-
+        // embedded groups, keep copies); this runs from a delayed
+        // Handler runnable, so a null group crashed seconds after
+        // the channel started playing.
+        String group = channel.getGroup() == null ? "" : channel.getGroup().getName();
+        setKeep(group + AppDatabase.SYMBOL + channel.getName() + AppDatabase.SYMBOL + channel.getCurrent());
         return this;
     }
 
