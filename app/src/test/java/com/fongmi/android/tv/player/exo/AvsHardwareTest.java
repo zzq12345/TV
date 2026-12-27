@@ -4,6 +4,7 @@ import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertFalse;
 
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
@@ -102,6 +103,18 @@ public class AvsHardwareTest {
         // AVS+ keeps the MStar decoder.
         assertEquals("video/avs", AvsHardware.chooseMime(AvsHardware.Kind.AVS_PLUS,
                 List.of(new String[]{"OMX.MS.AVS.Decoder", "video/avs"})));
+        // MTK naming (MT9653/Pentonic): same guard, AVS2/AVS3
+        // never label through c2.mtk / OMX.MTK components.
+        assertNull(AvsHardware.chooseMime(AvsHardware.Kind.AVS2,
+                List.of(new String[]{"c2.mtk.avs2.decoder", "video/avs2"})));
+        assertNull(AvsHardware.chooseMime(AvsHardware.Kind.AVS3,
+                List.of(new String[]{"OMX.MTK.AVS3.Decoder", "video/avs3"})));
+        assertNull(AvsHardware.chooseMime(AvsHardware.Kind.AVS2,
+                List.of(new String[]{"c2.mediatek.avs.decoder", "video/avs"})));
+        assertTrue(AvsHardware.isMStar("c2.mtk.avs2.decoder"));
+        assertTrue(AvsHardware.isMStar("OMX.MTK.AVS.Decoder"));
+        assertFalse(AvsHardware.isMStar("OMX.amlogic.avs2.decoder"));
+        assertFalse(AvsHardware.isMStar(null));
     }
 
     @Test

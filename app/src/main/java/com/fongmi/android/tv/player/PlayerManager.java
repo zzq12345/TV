@@ -2822,6 +2822,16 @@ public class PlayerManager implements ParseCallback {
     private java.util.List<String> nativeAttemptUrls(PlaySpec spec) {
         String group = NativeLiveRoute.originalMulticast(spec.getUrl());
         if (group == null) return java.util.List.of(spec.getUrl());
+        // MTK/MStar firmware (MT9653 etc.) pictures the raw group
+        // where the http unicast form comes up audio-only, and a
+        // remembered unicast success must not put the slow form
+        // back in front of the group on every zap: on those SoCs
+        // the group always leads, unicast is the silent fallback.
+        boolean mtkSoc = NativeLiveRoute.isMtkMStarSoc();
+        Log.i("TV-Playback", "event=nativeAttemptOrder mtk-mstar-soc=" + (mtkSoc ? "yes" : "no")
+                + " groupFirst=" + (mtkSoc
+                || !"native-unicast".equals(NativeLiveRoute.picturedNativeForm(spec))));
+        if (mtkSoc) return java.util.List.of(group, spec.getUrl());
         return "native-unicast".equals(NativeLiveRoute.picturedNativeForm(spec))
                 ? java.util.List.of(spec.getUrl(), group)
                 : java.util.List.of(group, spec.getUrl());

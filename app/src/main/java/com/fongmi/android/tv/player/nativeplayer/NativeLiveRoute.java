@@ -1,6 +1,7 @@
 package com.fongmi.android.tv.player.nativeplayer;
 
 import android.net.Uri;
+import android.os.Build;
 import android.text.TextUtils;
 
 import com.fongmi.android.tv.player.media.PlaySpec;
@@ -292,6 +293,32 @@ public final class NativeLiveRoute {
 
     private static boolean keyMatches(String entryKey, java.util.List<String> keys) {
         return keys.contains(entryKey);
+    }
+
+    /**
+     * MediaTek/MStar TV SoC whose firmware decode line is the
+     * MStar one under MTK naming (MT9653 = Pentonic 700,
+     * Thunderbird Peng7 2025: Build.HARDWARE=mt9653,
+     * ro.board.platform=mt5879, components c2.mtk.* / OMX.MTK.*,
+     * and often no AVS2 MediaCodec component registered for
+     * third-party apps at all). Decoder-name checks alone miss
+     * it, so the native route also keys off the SoC fields.
+     */
+    public static boolean isMtkMStarSoc() {
+        return isMtkMStarSoc(Build.HARDWARE, Build.DEVICE, Build.BOARD, Build.PRODUCT);
+    }
+
+    /** Pure form for tests; any field may be null. */
+    public static boolean isMtkMStarSoc(String hardware, String device, String board, String product) {
+        for (String field : new String[]{hardware, device, board, product}) {
+            if (field == null) continue;
+            String lower = field.toLowerCase(Locale.ROOT);
+            for (String soc : new String[]{"mt9653", "mt9652", "mt9679", "mt5895",
+                    "mt5879", "mt5876", "mt9618"}) {
+                if (lower.contains(soc)) return true;
+            }
+        }
+        return false;
     }
 
     /** True only for an identified AVS2/AVS3 video format. */

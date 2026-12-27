@@ -3,6 +3,8 @@ package com.fongmi.android.tv.player.nativeplayer;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertFalse;
 
 import org.junit.Test;
 
@@ -61,5 +63,15 @@ public class NativeLiveRouteTest {
         assertNotEquals(a, NativeLiveRoute.fingerprint("http://host/live/cctv1.ts?id=7"));
         assertNull(NativeLiveRoute.fingerprint("not-a-url"));
         assertNull(NativeLiveRoute.fingerprint(null));
+    }
+
+    @Test
+    public void mtkMStarSocRecognisedFromBuildFields() {
+        // Thunderbird Peng7 2025: MT9653, platform mt5879.
+        assertTrue(NativeLiveRoute.isMtkMStarSoc("mt9653", null, null, null));
+        assertTrue(NativeLiveRoute.isMtkMStarSoc(null, null, "mt5879", null));
+        assertTrue(NativeLiveRoute.isMtkMStarSoc("MT9652", "x", "y", "z"));
+        assertFalse(NativeLiveRoute.isMtkMStarSoc("amlogic", "s905l3a", null, null));
+        assertFalse(NativeLiveRoute.isMtkMStarSoc(null, null, null, null));
     }
 }

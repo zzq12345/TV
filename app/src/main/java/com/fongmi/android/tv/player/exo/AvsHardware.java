@@ -247,9 +247,18 @@ final class AvsHardware {
         return null;
     }
 
-    private static boolean isMStar(String name) {
+    static boolean isMStar(String name) {
+        if (name == null) return false;
         String lower = name.toLowerCase(Locale.ROOT);
-        return lower.startsWith("omx.ms.") || lower.startsWith("c2.ms.");
+        // MediaTek bought MStar; newer TV SoCs (MT9653/Pentonic
+        // 700 in the Thunderbird Peng7 2025) name the same
+        // firmware decode line c2.mtk.* / OMX.MTK.* instead of
+        // omx.ms.* / c2.ms.*. AVS2/AVS3 must not open through
+        // MediaCodec on either naming: the system-player route
+        // owns those channels.
+        return lower.startsWith("omx.ms.") || lower.startsWith("c2.ms.")
+                || lower.startsWith("omx.mtk.") || lower.startsWith("c2.mtk.")
+                || lower.contains("mediatek") || lower.contains("mtk");
     }
 
     @Nullable
@@ -442,11 +451,10 @@ final class AvsHardware {
         if (mime.contains("avs2") || mime.contains("avs3")) {
             List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo> safe = new ArrayList<>();
             for (androidx.media3.exoplayer.mediacodec.MediaCodecInfo info : infos) {
-                String name = info.name.toLowerCase(Locale.ROOT);
                 // TCL/MStar OMX.MS.AVS2.Decoder crashes mediaserver in
                 // MS_MFC_AVSDec_Init (owner capture 2026-12-26); never open
                 // it. System-player route is not in this engine.
-                if (name.startsWith("omx.ms.") || name.startsWith("c2.ms.")) {
+                if (isMStar(info.name)) {
                     Log.w(TAG, "AVS2/AVS3: MStar decoder " + info.name + " skipped (HAL crashes mediaserver)");
                     continue;
                 }
