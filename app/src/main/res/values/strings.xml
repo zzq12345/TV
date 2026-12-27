@@ -372,6 +372,7 @@
     <string name="player">Player</string>
     <string name="player_engine">Engine</string>
     <string name="player_native_live">AVS2 / live system player first</string>
+    <string name="player_native_live_global">Global native decoding (DIYP mode)</string>
     <string name="player_debug">Debug</string>
     <string name="player_render">Video output</string>
     <string name="player_background">Background play</string>

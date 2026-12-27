@@ -105,6 +105,20 @@ public class PlayerSetting {
         Prefers.put("native_live_system_player", nativeLive);
     }
 
+    /** Global native decoding (DIYP mode): every eligible live
+     * channel goes straight to the system player on zap, with no
+     * Exo demux/codec identification first; a native failure falls
+     * back to Exo silently. Independent of the AVS2 switch above.
+     * Default off, so the verified codec-first route is unchanged
+     * until the user turns it on to compare zap speed. */
+    public static boolean isGlobalNativeLive() {
+        return Prefers.getBoolean("native_live_global_diyp", false);
+    }
+
+    public static void putGlobalNativeLive(boolean globalNativeLive) {
+        Prefers.put("native_live_global_diyp", globalNativeLive);
+    }
+
     public static boolean isDebug() {
         return Prefers.getBoolean("player_debug");
     }

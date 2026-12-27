@@ -368,6 +368,7 @@
     <string name="player">播放核心</string>
     <string name="player_engine">播放引擎</string>
     <string name="player_native_live">直播優先系統播放器（AVS2）</string>
+    <string name="player_native_live_global">全局原生解碼（DIYP 模式）</string>
     <string name="player_debug">偵錯</string>
     <string name="player_render">視訊輸出</string>
     <string name="player_background">背景播放</string>

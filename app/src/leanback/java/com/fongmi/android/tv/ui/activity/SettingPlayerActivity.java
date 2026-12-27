@@ -40,6 +40,7 @@ public class SettingPlayerActivity extends BaseActivity implements UaListener, B
         updateEngine();
         mBinding.engine.requestFocus();
         mBinding.nativeLiveText.setText(Setting.getSwitch(PlayerSetting.isNativeLive()));
+        mBinding.globalNativeLiveText.setText(Setting.getSwitch(PlayerSetting.isGlobalNativeLive()));
         mBinding.adblockText.setText(Setting.getSwitch(Setting.isAdblock()));
         mBinding.bufferText.setText(String.valueOf(PlayerSetting.getBuffer()));
         mBinding.backgroundText.setText(Setting.getSwitch(PlayerSetting.isBackgroundOn()));
@@ -49,6 +50,7 @@ public class SettingPlayerActivity extends BaseActivity implements UaListener, B
     protected void initEvent() {
         mBinding.engine.setOnClickListener(this::setEngine);
         mBinding.nativeLive.setOnClickListener(this::setNativeLive);
+        mBinding.globalNativeLive.setOnClickListener(this::setGlobalNativeLive);
         mBinding.output.setOnClickListener(this::onOutputSetting);
         mBinding.adblock.setOnClickListener(this::setAdblock);
         mBinding.mpvConf.setOnClickListener(this::onMpvConf);
@@ -66,9 +68,11 @@ public class SettingPlayerActivity extends BaseActivity implements UaListener, B
         mBinding.buffer.setVisibility(exo ? View.VISIBLE : View.GONE);
         mBinding.mpvConf.setVisibility(exo ? View.GONE : View.VISIBLE);
         mBinding.engine.setNextFocusDownId(R.id.nativeLive);
-        mBinding.nativeLive.setNextFocusDownId(exo ? R.id.output : R.id.mpvConf);
-        mBinding.mpvConf.setNextFocusUpId(R.id.nativeLive);
-        int nextFocusUpId = exo ? R.id.nativeLive : R.id.mpvConf;
+        mBinding.nativeLive.setNextFocusDownId(R.id.globalNativeLive);
+        mBinding.globalNativeLive.setNextFocusUpId(R.id.nativeLive);
+        mBinding.globalNativeLive.setNextFocusDownId(exo ? R.id.output : R.id.mpvConf);
+        mBinding.mpvConf.setNextFocusUpId(R.id.globalNativeLive);
+        int nextFocusUpId = exo ? R.id.globalNativeLive : R.id.mpvConf;
         mBinding.output.setNextFocusUpId(nextFocusUpId);
         mBinding.preload.setNextFocusUpId(nextFocusUpId);
         mBinding.danmaku.setNextFocusUpId(nextFocusUpId);
@@ -89,6 +93,11 @@ public class SettingPlayerActivity extends BaseActivity implements UaListener, B
     private void setNativeLive(View view) {
         PlayerSetting.putNativeLive(!PlayerSetting.isNativeLive());
         mBinding.nativeLiveText.setText(Setting.getSwitch(PlayerSetting.isNativeLive()));
+    }
+
+    private void setGlobalNativeLive(View view) {
+        PlayerSetting.putGlobalNativeLive(!PlayerSetting.isGlobalNativeLive());
+        mBinding.globalNativeLiveText.setText(Setting.getSwitch(PlayerSetting.isGlobalNativeLive()));
     }
 
     private void onMpvConf(View view) {

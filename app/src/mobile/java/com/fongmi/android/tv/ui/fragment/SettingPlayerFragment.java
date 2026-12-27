@@ -43,6 +43,7 @@ public class SettingPlayerFragment extends BaseFragment implements UaListener, B
         setVisible();
         updateEngine();
         mBinding.nativeLiveText.setText(Setting.getSwitch(PlayerSetting.isNativeLive()));
+        mBinding.globalNativeLiveText.setText(Setting.getSwitch(PlayerSetting.isGlobalNativeLive()));
         mBinding.adblockText.setText(Setting.getSwitch(Setting.isAdblock()));
         mBinding.bufferText.setText(String.valueOf(PlayerSetting.getBuffer()));
         mBinding.backgroundText.setText((background = ResUtil.getStringArray(R.array.select_background))[PlayerSetting.getBackground()]);
@@ -52,6 +53,7 @@ public class SettingPlayerFragment extends BaseFragment implements UaListener, B
     protected void initEvent() {
         mBinding.engine.setOnClickListener(this::setEngine);
         mBinding.nativeLive.setOnClickListener(this::setNativeLive);
+        mBinding.globalNativeLive.setOnClickListener(this::setGlobalNativeLive);
         mBinding.output.setOnClickListener(this::onOutput);
         mBinding.adblock.setOnClickListener(this::setAdblock);
         mBinding.mpvConf.setOnClickListener(this::onMpvConf);
@@ -81,6 +83,11 @@ public class SettingPlayerFragment extends BaseFragment implements UaListener, B
     private void setNativeLive(View view) {
         PlayerSetting.putNativeLive(!PlayerSetting.isNativeLive());
         mBinding.nativeLiveText.setText(Setting.getSwitch(PlayerSetting.isNativeLive()));
+    }
+
+    private void setGlobalNativeLive(View view) {
+        PlayerSetting.putGlobalNativeLive(!PlayerSetting.isGlobalNativeLive());
+        mBinding.globalNativeLiveText.setText(Setting.getSwitch(PlayerSetting.isGlobalNativeLive()));
     }
 
     private void onMpvConf(View view) {

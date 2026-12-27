@@ -173,6 +173,11 @@ public class PlayerManager implements ParseCallback {
     private final NativeLivePlayer nativeLive = new NativeLivePlayer();
     @Nullable private PlayerView boundPlayerView;
     private boolean nativeActive;
+    // This tune entered the native route only because global
+    // native mode (DIYP) is on -- codec-first would have started
+    // it on Exo. Such a tune writes no route learning, so turning
+    // the mode off restores codec-first exactly.
+    private boolean nativeGlobalOnly;
     private long nativeAttempt;
     @Nullable private String nativeTriedUrl;
     // Native attempt order for this tune: an rtp2http channel
@@ -321,6 +326,7 @@ public class PlayerManager implements ParseCallback {
         if (player != null) player.removeListener(listener);
         if (engine != null) engine.removeListener(engineListener);
         nativeActive = false;
+        nativeGlobalOnly = false;
         boundPlayerView = null;
         nativeLive.release();
         if (engine != null) engine.release();
@@ -2734,14 +2740,21 @@ public class PlayerManager implements ParseCallback {
      * Direct entry (proved native / whitelist / raw multicast
      * incl. rtp2http) needs no demux; unknown channels stay
      * codec-first on Exo and only the identified switch below
-     * cuts them over.
+     * cuts them over. Global native mode (DIYP, default off)
+     * widens direct entry to every eligible live channel -- no
+     * demux/codec identification first -- while the hard gates
+     * (DASH/MPD/DRM/VOD, failure cooldown) stay, and a selected
+     * mpv engine is never overridden by it.
      */
     private boolean startNativeLive(long startPositionMs) {
         return startNativeLive(startPositionMs, false);
     }
 
     private boolean startNativeLive(long startPositionMs, boolean identifiedSwitch) {
-        if (!PlayerSetting.isNativeLive()) return false;
+        // Global native mode is independent of the AVS2 switch,
+        // but it must not override a selected mpv engine.
+        boolean globalNative = PlayerSetting.isGlobalNativeLive() && PlayerSetting.isExo();
+        if (!PlayerSetting.isNativeLive() && !globalNative) return false;
         // Catchup/timeshift must not enter the native route: the
         // system player has no start position / RTSP clock range
         // here, so it would silently play the live edge instead of
@@ -2749,17 +2762,31 @@ public class PlayerManager implements ParseCallback {
         if (spec == null || startPositionMs != C.TIME_UNSET || timeshift.isActive()
                 || spec.getRtspRange() != null) return false;
         if (boundPlayerView == null) return false;
+        boolean globalOnly = false;
         if (identifiedSwitch) {
+            // The identified switch stays under the AVS2 switch:
+            // global mode already enters direct, so a channel that
+            // reaches Exo demux under it either failed native this
+            // tune (nativeTriedUrl) or is hard-ineligible.
+            if (!PlayerSetting.isNativeLive()) return false;
             // Fresh demux evidence outranks demotion (which only
             // removes direct-first privilege); the failure
             // cooldown still blocks an immediate bounce back into
             // a system player that just failed twice.
             if (!NativeLiveRoute.eligible(spec) || !NativeLiveRoute.cooldownAllows(spec)) return false;
-        } else if (!NativeLiveRoute.directNative(spec)) {
+        } else {
+            boolean direct = PlayerSetting.isNativeLive() && NativeLiveRoute.directNative(spec);
+            boolean global = globalNative && NativeLiveRoute.globalNative(spec);
+            if (!direct && !global) return false;
+            globalOnly = global && !direct;
+        }
+        nativeGlobalOnly = globalOnly;
+        if (globalOnly) Log.i("TV-Playback", "event=nativeGlobalDirect tuneElapsedMs=" + (liveTuneStartMs == 0 ? -1 : SystemClock.elapsedRealtime() - liveTuneStartMs));
+        nativeTriedUrl = spec.getUrl();
+        if (!nativeLive.attach(boundPlayerView)) {
+            nativeGlobalOnly = false;
             return false;
         }
-        nativeTriedUrl = spec.getUrl();
-        if (!nativeLive.attach(boundPlayerView)) return false;
         nativeActive = true;
         nativeNoPictureRetried = false;
         nativeAttemptUrls = nativeAttemptUrls(spec);
@@ -2805,9 +2832,17 @@ public class PlayerManager implements ParseCallback {
                 startupDeadlineMs = 0;
                 firstFrameRendered = true;
                 metricsFirstFrame(true);
-                String group = NativeLiveRoute.originalMulticast(spec.getUrl());
-                NativeLiveRoute.learnRendered(spec, NativeLiveRoute.ENGINE_NATIVE,
-                        group == null ? null : attemptUrl.equals(group) ? "native-group" : "native-unicast");
+                if (nativeGlobalOnly) {
+                    // Pictured only because global mode sent it
+                    // native: clear failure rounds, write no
+                    // verified route (codec-first restored when
+                    // the mode goes off).
+                    NativeLiveRoute.clearNativeFailureRounds(spec);
+                } else {
+                    String group = NativeLiveRoute.originalMulticast(spec.getUrl());
+                    NativeLiveRoute.learnRendered(spec, NativeLiveRoute.ENGINE_NATIVE,
+                            group == null ? null : attemptUrl.equals(group) ? "native-group" : "native-unicast");
+                }
                 startupTimeout.cancel();
                 refreshAttempted = false;
                 callback.onNativeStateChanged(Player.STATE_READY);
@@ -2847,7 +2882,12 @@ public class PlayerManager implements ParseCallback {
                     return;
                 }
                 nativeActive = false;
-                NativeLiveRoute.learnFailure(spec, NativeLiveRoute.ENGINE_NATIVE);
+                // Global-mode-only failure feeds the cooldown gate
+                // but writes no demotion record; either way the
+                // fallback is silent -- no error card.
+                if (nativeGlobalOnly) NativeLiveRoute.recordNativeFailureRound(spec);
+                else NativeLiveRoute.learnFailure(spec, NativeLiveRoute.ENGINE_NATIVE);
+                nativeGlobalOnly = false;
                 Log.w("NativeLive", "falling back to Exo, no error card");
                 // Inherit the user's play intent: a channel paused
                 // (or backgrounded) during the native attempt must
@@ -3003,6 +3043,7 @@ public class PlayerManager implements ParseCallback {
     private void stopNativeLive() {
         if (!nativeActive) return;
         nativeActive = false;
+        nativeGlobalOnly = false;
         nativeAttempt++;
         nativeLive.park();
     }

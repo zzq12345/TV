@@ -34,6 +34,17 @@ import java.util.Locale;
  * stripped, rtp2http collapsed to its group), so a re-issued link
  * or a re-added playlist keeps its route. A pictured public
  * engine (Exo/mpv) outranks the whitelist guess.
+ *
+ * Global native mode (DIYP-style, user switch, default off):
+ * every direct-eligible live channel goes straight to the system
+ * player on zap -- no demux, no codec identification, and the
+ * learned verified/demoted tables do not divert it. The hard
+ * gates stay: DASH/MPD/DRM/SABR/VOD/external-subtitle and
+ * FLV/progressive containers never enter, and the failure
+ * cooldown still blocks re-entry after repeated native failures
+ * (mediaserver-death protection). A channel that entered only
+ * because of this mode writes no route learning, so switching
+ * the mode off restores codec-first exactly as it was.
  */
 public final class NativeLiveRoute {
 
@@ -340,6 +351,22 @@ public final class NativeLiveRoute {
         return originalMulticast(spec.getUrl()) != null;
     }
 
+    /**
+     * Global native mode entry: any direct-eligible live channel
+     * goes to the system player first, whatever the learned
+     * tables say -- a channel verified on Exo or demoted after
+     * native failures still tries native, because the fixed
+     * route is the point of the mode. Only the hard eligibility
+     * gate ({@link #eligibleForDirect}: no DASH/MPD/DRM/SABR/
+     * VOD/external subtitles, no FLV/progressive containers) and
+     * the failure cooldown still apply. The caller owns the
+     * switch itself and the mpv-engine exclusion.
+     */
+    public static boolean globalNative(PlaySpec spec) {
+        if (!eligibleForDirect(spec)) return false;
+        return nativeGateAllows(spec);
+    }
+
     /** rtp/udp/rtsp: Exo cannot identify the codec, native first. */
     public static boolean nativeFirstWithoutProbe(PlaySpec spec) {
         if (!eligible(spec)) return false;
@@ -586,6 +613,31 @@ public final class NativeLiveRoute {
             kept.append(entry);
         }
         if (!kept.toString().equals(existing)) putTable(FAILURE_KEY, kept.toString());
+    }
+
+    /**
+     * Global-mode-only native success: forget the failure rounds
+     * and demotion record, but write no verified route -- the
+     * channel must not stay native-first once the mode is off.
+     */
+    public static void clearNativeFailureRounds(PlaySpec spec) {
+        if (spec == null || TextUtils.isEmpty(spec.getUrl())) return;
+        NATIVE_GATE.clear(gateKey(spec.getUrl()));
+        NATIVE_GATE.clear(hash(spec.getUrl()));
+        clearFailure(spec, ENGINE_NATIVE);
+    }
+
+    /**
+     * Global-mode-only native failure: feed the cooldown gate
+     * (repeated failures still stop re-entering a dying system
+     * player) but write no demotion record, for the same reason
+     * as {@link #clearNativeFailureRounds}.
+     */
+    public static void recordNativeFailureRound(PlaySpec spec) {
+        if (spec == null || !spec.isLive() || TextUtils.isEmpty(spec.getUrl())) return;
+        if (spec.getDrm() != null || spec.getSabr() != null) return;
+        if (formOf(spec).equals("http-mpd")) return;
+        NATIVE_GATE.recordFailure(gateKey(spec.getUrl()), System.currentTimeMillis());
     }
 
     /** True when this URL+engine failed repeatedly and recently. */
