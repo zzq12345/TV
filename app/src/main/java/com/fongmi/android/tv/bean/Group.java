@@ -154,7 +154,10 @@ public class Group {
         Channel exist = getChannel().stream().filter(item -> item != null && item.equals(channel)).findFirst().orElse(null);
         if (exist != null) {
             // Re-applying keeps must not duplicate lines each time.
-            for (String url : channel.getUrls()) if (url != null && !exist.getUrls().contains(url)) exist.getUrls().add(url);
+            for (int i = 0; i < channel.getUrls().size(); i++) {
+                String url = channel.getUrls().get(i);
+                if (url != null && !exist.getUrls().contains(url)) exist.addUrl(url, channel.lineFormatAt(i), channel.lineDrmAt(i));
+            }
         } else {
             getChannel().add(Channel.create(channel).group(this));
         }

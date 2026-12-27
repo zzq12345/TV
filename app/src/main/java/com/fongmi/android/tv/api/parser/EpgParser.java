@@ -208,6 +208,14 @@ public class EpgParser {
         Set<String> targets = findTargetChannels(xmlId, liveChannelMap, data);
         if (targets.isEmpty()) return;
         List<EpgData> entries = getProgrammeData(data.programmes.getOrDefault(xmlId, List.of()), zoneId);
+        // XMLTV files can carry weeks of programmes for
+        // thousands of channels; copying/binding all of it on a
+        // low-end box right after import (while the first
+        // channel starts) is the memory/CPU spike that looked
+        // like an import crash. Keep yesterday..+2 days.
+        long from = LocalDate.now(zoneId).minusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli();
+        long to = LocalDate.now(zoneId).plusDays(3).atStartOfDay(zoneId).toInstant().toEpochMilli();
+        entries.removeIf(entry -> entry.getEndTime() <= from || entry.getStartTime() >= to);
         String src = getChannelSource(data, xmlId);
         List<Map<String, Set<EpgData>>> schedules = new ArrayList<>(targets.size());
         for (String id : targets) {

@@ -666,7 +666,11 @@ public class LiveActivity extends PlaybackActivity implements TouchInput.Listene
     private void onEpgLoaded(Epg epg) {
         if (epg == null || mChannel == null || !mChannel.getTvgId().equals(epg.getKey())) return;
         EpgData current = epg.getCurrent();
-        setEpg(epg, mLive.getGuideSelection(current));
+        // Guide panel closed: skip DiffUtil + text measuring
+        // on the main thread (openEpg re-runs setEpg itself).
+        // EPG landing ~4-6s after import used to do this work
+        // mid-startup even though nobody could see it.
+        if (mBinding.epgData.getVisibility() == View.VISIBLE) setEpg(epg, mLive.getGuideSelection(current));
         mLive.onEpgChanged(current);
     }
 
@@ -1009,13 +1013,18 @@ public class LiveActivity extends PlaybackActivity implements TouchInput.Listene
     @Override
     public void setLive(Live item) {
         if (item.isSelected()) item.getGroups().clear();
+        // Flush the pending keep into the OLD home first;
+        // resetting after setHome wrote the old channel's
+        // group/name/url into the new playlist's keep slot,
+        // so import could auto-select an arbitrary same-name
+        // (or empty/dead) channel.
+        mLive.reset();
         LiveConfig.get().setHome(item);
         player().reset();
         player().clear();
         player().stop();
         resetAdapter();
         hideControl();
-        mLive.reset();
         getLive();
     }
 

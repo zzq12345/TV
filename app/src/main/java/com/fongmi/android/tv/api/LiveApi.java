@@ -92,7 +92,9 @@ public class LiveApi {
         try {
             EpgParser.start(item, url);
             return true;
-        } catch (Exception e) {
+        } catch (Throwable e) {
+            // OOM from a huge XMLTV must degrade to "no guide",
+            // not take the import down with it.
             e.printStackTrace();
             return false;
         }

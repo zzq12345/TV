@@ -76,6 +76,14 @@ public class Channel {
 
     private boolean selected;
     private Group group;
+    // Per-line format/DRM, parallel to urls. A merged channel
+    // (same group+name, several EXTINF entries) used to keep only
+    // the last line's format/DRM at channel level, so line 0 of
+    // e.g. now新聞/香港電台31 played with another line's DRM
+    // scheme. Null entry = that line explicitly has none; a
+    // shorter list (JSON sources) falls back to channel level.
+    private transient List<String> lineFormats;
+    private transient List<Drm> lineDrms;
     private String show;
     private int index;
     private volatile List<Epg> dataList;
@@ -113,6 +121,34 @@ public class Channel {
         // Copy: a keep-copy sharing the original list let line
         // merges mutate (and duplicate into) the source channel.
         this.urls = urls == null ? null : new ArrayList<>(urls);
+        this.lineFormats = null;
+        this.lineDrms = null;
+    }
+
+    public void addUrl(String url, String format, Drm drm) {
+        if (lineFormats == null) lineFormats = new ArrayList<>();
+        if (lineDrms == null) lineDrms = new ArrayList<>();
+        while (lineFormats.size() < getUrls().size()) lineFormats.add(getFormat());
+        while (lineDrms.size() < getUrls().size()) lineDrms.add(getDrm());
+        getUrls().add(url);
+        lineFormats.add(format);
+        lineDrms.add(drm);
+    }
+
+    public String lineFormatAt(int index) {
+        return lineFormats != null && index >= 0 && index < lineFormats.size() ? lineFormats.get(index) : getFormat();
+    }
+
+    public Drm lineDrmAt(int index) {
+        return lineDrms != null && index >= 0 && index < lineDrms.size() ? lineDrms.get(index) : getDrm();
+    }
+
+    public String getLineFormat() {
+        return getUrls().isEmpty() ? getFormat() : lineFormatAt(safeIndex());
+    }
+
+    public Drm getLineDrm() {
+        return getUrls().isEmpty() ? getDrm() : lineDrmAt(safeIndex());
     }
 
     public String getNumber() {
@@ -322,7 +358,14 @@ public class Channel {
         for (Epg epg : getDataList()) {
             if (epg == null) continue;
             if (guide && epg.isXml()) {
-                for (EpgData item : epg.getList()) if (item != null) programs.add(item);
+                // XMLTV can carry many days; adding every day and
+                // sorting on the main thread each guide refresh
+                // spiked exactly when the guide landed after
+                // import. Yesterday..tomorrow is all the panel
+                // can show around today.
+                long from = midnight - 86_400_000L;
+                long to = nextMidnight + 86_400_000L;
+                for (EpgData item : epg.getList()) if (item != null && item.getEndTime() > from && item.getStartTime() < to) programs.add(item);
             } else addPrograms(programs, epg, date, midnight, nextMidnight, guideEnd, showHistory);
         }
         Epg result = Epg.create(getTvgId(), date);
@@ -412,7 +455,7 @@ public class Channel {
         if (getUrls().isEmpty()) return "";
         String url = getUrls().get(safeIndex());
         if (url == null) return "";
-        return (getDrm() != null) ? url : url.split("\\$")[0];
+        return (getLineDrm() != null) ? url : url.split("\\$")[0];
     }
 
     public boolean isOnly() {
@@ -491,6 +534,8 @@ public class Channel {
         setName(item.getName());
         setShow(item.getShow());
         setUrls(item.getUrls());
+        lineFormats = item.lineFormats == null ? null : new ArrayList<>(item.lineFormats);
+        lineDrms = item.lineDrms == null ? null : new ArrayList<>(item.lineDrms);
         setDataList(item.getDataList());
         setDrm(item.getDrm());
         epg = item.getEpg();
@@ -510,11 +555,11 @@ public class Channel {
     public Result result() {
         Result result = new Result();
         result.setTimeshift(timeshift);
-        result.setDrm(getDrm());
+        result.setDrm(getLineDrm());
         result.setUrl(getCurrent());
         result.setClick(getClick());
         result.setParse(getParse());
-        result.setFormat(getFormat());
+        result.setFormat(getLineFormat());
         result.setHeader(getHeaders());
         return result;
     }

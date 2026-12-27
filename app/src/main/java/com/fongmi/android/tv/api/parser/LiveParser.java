@@ -113,6 +113,11 @@ public class LiveParser {
         live.getGroups().removeIf(group -> group == null);
         for (Group group : live.getGroups()) {
             group.getChannel().removeIf(channel -> channel == null);
+            // EXTINF entries whose only stream line is commented
+            // out (#http://...) have no URL at all (df1.m3u has
+            // 16). Keeping them shifted channel numbers and any
+            // keep/zap landing on one fed an empty URL downstream.
+            group.getChannel().removeIf(channel -> channel.getUrls().stream().allMatch(url -> url == null || url.trim().isEmpty()));
             for (Channel channel : group.trans().getChannel()) {
                 channel.getUrls().removeIf(url -> url == null);
                 if (channel.getNumber().isEmpty()) channel.setNumber(++number);
@@ -130,6 +135,17 @@ public class LiveParser {
         Setting setting = Setting.create();
         Catchup catchup = Catchup.create();
         Channel channel = Channel.create("");
+        // KODIPROP/EXTVLCOPT lines are deferred until the URL
+        // they belong to arrives. In df1.m3u 334 channels write
+        // props BEFORE their EXTINF (props -> EXTINF -> URL), so
+        // clearing on EXTINF would break them; but props for an
+        // entry that never gets a URL (commented-out stream)
+        // used to leak into the next channel. Tag each pending
+        // prop with the entry it targets and drop stale ones
+        // when a new EXTINF starts.
+        java.util.List<String> pending = new java.util.ArrayList<>();
+        java.util.List<Integer> pendingTarget = new java.util.ArrayList<>();
+        int entry = 0;
         text = text.replace("\r\n", "\n").replace("\r", "");
         for (String raw : text.split("\n")) {
             if (Thread.interrupted()) break;
@@ -138,13 +154,21 @@ public class LiveParser {
             // stream was attached to the previous channel.
             String line = stripBom(raw.trim());
             if (setting.find(line)) {
-                setting.check(line);
+                pending.add(line);
+                pendingTarget.add(channel.getUrls().isEmpty() && entry > 0 ? entry : entry + 1);
             } else if (line.startsWith("#EXTM3U")) {
                 catchup = getCatchup(line);
                 if (live.getEpg().isEmpty()) live.setEpg(extract(line, TVG_URL).replace("\"", ""));
                 if (live.getEpg().isEmpty()) live.setEpg(extract(line, URL_TVG).replace("\"", ""));
                 if (live.getEpg().isEmpty()) live.setEpg(extract(line, "tvg-url=", "url-tvg="));
             } else if (line.startsWith("#EXTINF:")) {
+                entry++;
+                for (int i = pending.size() - 1; i >= 0; i--) {
+                    if (pendingTarget.get(i) < entry) {
+                        pending.remove(i);
+                        pendingTarget.remove(i);
+                    }
+                }
                 Group group = live.find(Group.create(extract(line, GROUP), live.isPass()));
                 channel = group.find(Channel.create(extract(line, NAME)));
                 // A repeated EXTINF for the same channel (extra
@@ -162,10 +186,12 @@ public class LiveParser {
                 Catchup decided = Catchup.decide(getCatchup(line), catchup);
                 if (decided != null) channel.setCatchup(decided);
             } else if (!line.startsWith("#") && line.contains("://")) {
+                for (String prop : pending) setting.check(prop);
+                pending.clear();
+                pendingTarget.clear();
                 String[] parts = line.split("\\|", 2);
                 if (parts.length > 1) setting.headers(parts[1]);
-                channel.getUrls().add(parts[0].trim());
-                setting.copy(channel).clear();
+                setting.copy(channel, parts[0].trim()).clear();
             }
         }
     }
@@ -206,8 +232,7 @@ public class LiveParser {
                 for (String url : split[1].split("#")) {
                     String[] parts = url.split("\\|", 2);
                     if (parts.length > 1) setting.headers(parts[1]);
-                    channel.getUrls().add(parts[0].trim());
-                    setting.copy(channel);
+                    setting.copy(channel, parts[0].trim());
                 }
             }
         }
@@ -259,10 +284,11 @@ public class LiveParser {
             else if (line.startsWith("#KODIPROP:inputstream.adaptive.drm_legacy")) drmLegacy(line);
             else if (line.startsWith("#KODIPROP:inputstream.adaptive.manifest_type")) format(line);
             else if (line.startsWith("#KODIPROP:inputstream.adaptive.stream_headers")) headers(line);
+            else if (line.startsWith("#KODIPROP:inputstream.adaptive.manifest_headers")) headers(line);
             else if (line.startsWith("#KODIPROP:inputstream.adaptive.common_headers")) headers(line);
         }
 
-        private Setting copy(Channel channel) {
+        private Setting copy(Channel channel, String url) {
             if (ua != null) channel.setUa(ua);
             if (parse != null) channel.setParse(parse);
             if (click != null) channel.setClick(click);
@@ -270,8 +296,20 @@ public class LiveParser {
             if (origin != null) channel.setOrigin(origin);
             if (referer != null) channel.setReferer(referer);
             if (!header.isEmpty()) channel.setHeader(header);
-            if (key != null && type != null) channel.setDrm(Drm.create(key, type, drmHeader, forceKey));
+            // Unknown schemes (com.apple.fps in df1.m3u) resolve
+            // to C.UUID_NIL in Drm.getUUID(); building a DRM
+            // config around a nil UUID is a known crash shape.
+            // Play the line without DRM instead.
+            Drm drm = null;
+            if (key != null && type != null && isKnownDrmType(type)) drm = Drm.create(key, type, drmHeader, forceKey);
+            if (drm != null) channel.setDrm(drm);
+            channel.addUrl(url, format, drm);
             return this;
+        }
+
+        private static boolean isKnownDrmType(String type) {
+            String value = type.toLowerCase(java.util.Locale.ROOT);
+            return value.contains("widevine") || value.contains("playready") || value.contains("clearkey");
         }
 
         private void ua(String line) {

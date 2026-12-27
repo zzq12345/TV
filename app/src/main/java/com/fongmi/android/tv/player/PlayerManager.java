@@ -516,6 +516,11 @@ public class PlayerManager implements ParseCallback {
         spec.setMetadata(metadata);
         if (playbackSource != null) publishPlaybackSource();
         if (TextUtils.isEmpty(spec.getUrl()) || player == null) return;
+        // EPG landing publishes metadata seconds after a live
+        // DRM channel starts; replaceMediaItem re-prepares the
+        // DASH/DRM session on the main thread for a title-only
+        // change. Spec/UI already carry the new metadata.
+        if (spec.isLive() && spec.getDrm() != null) return;
         MediaItem current = player.getCurrentMediaItem();
         if (current != null) player.replaceMediaItem(player.getCurrentMediaItemIndex(), current.buildUpon().setMediaMetadata(metadata).build());
     }
@@ -3083,6 +3088,10 @@ public class PlayerManager implements ParseCallback {
     }
 
     private void loadMediaItem(long startPositionMs, boolean newMedia, boolean prepare, boolean playWhenReady) {
+        // Auto-tunneling from an interlaced plain-live channel
+        // must be off BEFORE preparing MPD/DRM/VOD, not only
+        // when onTracksChanged later observes the new spec.
+        if (!isFastFailLive() && engine instanceof ExoPlayerEngine exo && exo.isAutoTunneling()) exo.setAutoTunneling(false);
         if (!prepare) {
             browseItemReady = engine.setMediaItem(spec, startPositionMs);
             player.setPlayWhenReady(playWhenReady);
