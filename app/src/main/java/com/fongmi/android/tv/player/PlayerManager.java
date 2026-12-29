@@ -1304,20 +1304,38 @@ public class PlayerManager implements ParseCallback {
     public void stopAudioSubtitleTranslation() {
         autoSpeechRun = false;
         boolean active = isAudioSubtitleTranslationEnabled();
+        boolean hadOverlayText = liveSubtitleOverlay.hasText();
         audioEpisodeTranslation = null;
         audioTranslationRun = null;
         prefetchedAudioTranslation.cancel();
         AudioSubtitleTranslation translation = getAudioSubtitleTranslation();
         if (translation != null) translation.stop();
-        if (active) updateSubtitleOutputVisibility();
+        // The engine session normally clears the overlay itself, but
+        // it may already be gone (engine replaced / native route /
+        // prefetch session null); never leave the last translated
+        // line or an LLM result that lands after the stop on screen.
+        // Closing the session bumps its generation, so an in-flight
+        // backend call cannot publish after this clear.
+        liveSubtitleOverlay.show("");
+        if (active || hadOverlayText) updateSubtitleOutputVisibility();
     }
 
     /** User-facing stop: also forgets any live carry-over restart. */
     public void stopAudioSubtitleTranslationAndForgetLive() {
-        // Respect the manual stop for this playback: settings-driven
-        // auto-start must not immediately turn it back on. The next
-        // video/channel (new playback key) auto-starts again.
+        // One truth for both switches: turning translation off from
+        // the playback bar (or the track dialog) writes the same
+        // LOCAL_enabled setting the settings page switch reads, so
+        // settings shows off too and the next video/channel does not
+        // auto-start again behind the user's back (which re-showed
+        // the "local recognition, large-model translation" notice
+        // after an explicit off). Turning it back on from either
+        // place stores an explicit true again.
+        AudioTranslationSetting.putEnabled(AudioTranslationService.LOCAL, false);
         autoSpeechManualStopKey = autoSpeechKey();
+        // An explicit off is not a missing-condition state: do not
+        // nag "not enabled yet" on the next playback just because a
+        // language pack is installed.
+        autoSpeechNotices.add(R.string.local_speech_auto_not_enabled);
         if (liveTranslationCarry != null) liveTranslationCarry.audioRoutes = null;
         pruneLiveTranslationCarry();
         stopAudioSubtitleTranslation();
@@ -1325,11 +1343,11 @@ public class PlayerManager implements ParseCallback {
 
     /**
      * One-tap on/off for local speech translation from the playback
-     * control bar (VOD and live). Turning off stops recognition for
-     * this playback and suppresses auto-start until the next
-     * video/channel; turning on re-enables it in settings too, so
-     * the button and the settings switch stay in sync, then starts
-     * through the same checks as auto-start (language pack, Exo PCM).
+     * control bar (VOD and live). Turning off stops recognition,
+     * clears the overlay and writes the settings switch off too;
+     * turning on re-enables it in settings, so the button and the
+     * settings switch stay in sync, then starts through the same
+     * checks as auto-start (language pack, Exo PCM).
      * Returns whether translation is running after the tap.
      */
     public boolean toggleLocalSpeechTranslation() {
@@ -1464,6 +1482,16 @@ public class PlayerManager implements ParseCallback {
      * original text.
      */
     private void attemptAutoLocalSpeech() {
+        // Reverse sync: the settings switch is the same truth, so
+        // turning it off there (and saving) stops a session that is
+        // still running when playback resumes, instead of the
+        // bottom bar and overlay staying on behind the setting.
+        if (isAudioSubtitleTranslationEnabled() && !AudioTranslationSetting.isLocalSpeechEnabled()) {
+            if (liveTranslationCarry != null) liveTranslationCarry.audioRoutes = null;
+            pruneLiveTranslationCarry();
+            stopAudioSubtitleTranslation();
+            return;
+        }
         // Native owns the channel: its audio never reaches the
         // Exo renderer the speech capture taps, so auto-start
         // would only poll, fail and mark the channel suppressed.
