@@ -6,33 +6,69 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 /**
- * Conservative HLS media-playlist ad filter (app-layer replacement for the
- * private MediaItem adblock flag, which public media3 does not have).
+ * HLS media-playlist ad filter (app-layer replacement for the private
+ * MediaItem adblock flag, which public media3 does not have).
  *
- * <p>Design rule: rather miss an ad than delete content. A segment group is
- * removed only when ALL of these hold:
+ * <p>Design rule: rather miss an ad than delete content. Only VOD media
+ * playlists are touched; master and live playlists are returned untouched
+ * (removing live segments would shift {@code #EXT-X-MEDIA-SEQUENCE}
+ * numbering and implicit IVs). Within a VOD playlist, segments are grouped
+ * into consecutive runs (same directory prefix, same explicit/ad-marked
+ * state, split at {@code #EXT-X-DISCONTINUITY}) and a run is removed only
+ * on one of these signals, always subject to the safety caps below:
  * <ul>
- *   <li>the playlist is VOD ({@code #EXT-X-ENDLIST} present) and is a media
- *       playlist (master playlists are returned untouched);</li>
- *   <li>the group is separated from its neighbours by
- *       {@code #EXT-X-DISCONTINUITY};</li>
- *   <li>every segment in the group is hosted on a different host than the
- *       majority host of the playlist (or matches a known ad host/path);</li>
- *   <li>the group's total duration is at most {@link #MAX_AD_GROUP_SECONDS};</li>
- *   <li>removing it keeps at least half of the total duration, and the group
- *       carries no {@code #EXT-X-KEY}/{@code #EXT-X-MAP} state that later
- *       segments might rely on.</li>
+ *   <li><b>Explicit markers</b>: segments inside
+ *       {@code #EXT-X-CUE-OUT}..{@code #EXT-X-CUE-IN}, SCTE-35 out/in
+ *       markers, or whose {@code #EXTINF} title carries an ad keyword.
+ *       A contiguous explicit break is removed up to
+ *       {@link #MAX_EXPLICIT_BREAK_SECONDS}.</li>
+ *   <li><b>Ad features</b>: every segment in the run matches a known ad
+ *       host, an {@code ad.}/{@code ads.}/{@code adserver.} subdomain, or
+ *       a boundary-matched ad path component ({@code /ad/}, {@code /ads/},
+ *       {@code /preroll/}, {@code /gg/}, ...), the run is at most
+ *       {@link #MAX_AD_GROUP_SECONDS}, and it is discontinuity-separated,
+ *       at the head/tail, or on a different prefix than the main content.
+ *       Boundary matching means {@code adventure.ts} is not an ad.</li>
+ *   <li><b>Prefix clustering</b>: the run's directory prefix differs from
+ *       the duration-majority (main) prefix, the run is at most
+ *       {@link #MAX_AD_GROUP_SECONDS}, its prefix does not recur all over
+ *       the playlist (that is CDN rotation, i.e. content), and at least
+ *       one extra signal holds: foreign host, an ad path feature, a
+ *       segment-duration distribution clearly unlike the main content
+ *       (e.g. uniform short segments), or head/tail position. This is
+ *       what catches same-host Chinese VOD pre-/mid-rolls served from a
+ *       different path prefix. Same host <em>and</em> same prefix is
+ *       never removed on clustering alone.</li>
  * </ul>
- * Anything ambiguous returns the original playlist unchanged. Live playlists
- * are not filtered: removing segments there would shift
- * {@code #EXT-X-MEDIA-SEQUENCE} numbering (and implicit IVs), so they are
- * passed through as-is.
+ *
+ * <p>Safety caps, applied after the signals: a contiguous removed region
+ * longer than the applicable cap is kept whole; total removal must stay
+ * below half the programme duration; a removed run carrying
+ * {@code #EXT-X-KEY}/{@code #EXT-X-MAP} state is kept when the following
+ * kept segment has none of its own and earlier kept state differs
+ * (ambiguous which key/init the content needs), otherwise the key/map is
+ * inherited by the next kept segment when it has none and no earlier kept
+ * state exists (the common "key declared once on the first, ad, segment"
+ * case). Encrypted playlists with implicit IVs only lose head/tail runs
+ * (head removal bumps {@code #EXT-X-MEDIA-SEQUENCE} to preserve IVs);
+ * mid-playlist removal there would shift IVs, so those runs are kept.
+ * Anything ambiguous returns the original playlist unchanged.
+ *
+ * <p>Known limits: server-side ad insertion stitched into the main
+ * prefix with no markers (SSAI) is indistinguishable from content and is
+ * kept; live and DASH/MPD playlists are not filtered here.
  */
 final class HlsAdFilter {
 
-    static final double MAX_AD_GROUP_SECONDS = 60.0;
+    /** Cap for a prefix-cluster / ad-feature run (and contiguous region). */
+    static final double MAX_AD_GROUP_SECONDS = 120.0;
+    /** Cap for a contiguous explicitly marked (CUE/SCTE/title) break. */
+    static final double MAX_EXPLICIT_BREAK_SECONDS = 180.0;
+    /** A prefix recurring in at least this many runs is content rotation. */
+    private static final int MAX_PREFIX_RUNS = 8;
 
     /** Hosts that only serve advertising; a segment from one is an ad. */
     private static final String[] AD_HOSTS = {
@@ -42,11 +78,29 @@ final class HlsAdFilter {
             "smartadserver.com", "criteo.com", "taboola.com", "outbrain.com",
     };
 
-    /** Path fragments that unambiguously mark an ad segment. */
-    private static final String[] AD_PATH_MARKERS = {
-            "/ads/", "/adserver/", "/ad-server/", "/advertisement/",
-            "/vast/", "/vpaid/",
+    /** Subdomain labels that mark an ad host when they lead the host. */
+    private static final String[] AD_HOST_PREFIXES = {
+            "ad.", "ads.", "adserver.", "adservice.", "advert.",
     };
+
+    /**
+     * Path components that mark an ad segment. Matched on component
+     * boundaries only: the component equals the marker, or starts with
+     * the marker followed by {@code -}, {@code _} or {@code .} (long
+     * markers also allow a following digit, e.g. {@code preroll1.ts}).
+     * {@code gg} is the common pinyin abbreviation for 广告 in Chinese
+     * VOD paths.
+     */
+    private static final String[] AD_PATH_COMPONENTS = {
+            "ad", "ads", "adv", "advert", "advertisement", "adserver",
+            "ad-server", "preroll", "pre-roll", "midroll", "mid-roll",
+            "postroll", "post-roll", "commercial", "commercials", "sponsor",
+            "sponsored", "gg", "vast", "vpaid",
+    };
+
+    /** EXTINF title keywords; {@code ad} only as a whole word. */
+    private static final Pattern AD_TITLE = Pattern.compile(
+            "广告|廣告|(?i)(?<![a-z])(ad|ads|advertisement|commercial|preroll|pre-roll|midroll|mid-roll|sponsored)(?![a-z])");
 
     private HlsAdFilter() {
     }
@@ -56,34 +110,57 @@ final class HlsAdFilter {
         String uri;
         double duration;
         String host;
+        String prefix;
         boolean adMarked;
+        boolean explicit;
+        boolean discontinuityBefore;
+        int index;
     }
 
-    private static final class Group {
+    private static final class Run {
         final List<Segment> segments = new ArrayList<>();
         double duration;
-        boolean hasKeyOrMap;
+        boolean removed;
+
+        Segment first() {
+            return segments.get(0);
+        }
+
+        boolean explicit() {
+            return first().explicit;
+        }
+
+        boolean allAdMarked() {
+            for (Segment s : segments) if (!s.adMarked) return false;
+            return true;
+        }
+
+        boolean anyAdMarked() {
+            for (Segment s : segments) if (s.adMarked) return true;
+            return false;
+        }
     }
 
     /**
      * Returns the filtered playlist, or {@code playlist} unchanged when no
-     * group qualifies (the common case).
+     * run qualifies (the common case).
      */
     static String filter(String playlist, String playlistUrl) {
         if (playlist == null || !playlist.contains("#EXTINF")) return playlist;
         if (playlist.contains("#EXT-X-STREAM-INF")) return playlist; // master
         if (!playlist.contains("#EXT-X-ENDLIST")) return playlist; // live
-        if (!playlist.contains("#EXT-X-DISCONTINUITY") && !containsAdMarker(playlist)) return playlist;
 
         String[] lines = playlist.split("\\r?\\n", -1);
         List<String> header = new ArrayList<>();
-        List<Group> groups = new ArrayList<>();
+        List<Segment> segments = new ArrayList<>();
         List<String> trailer = new ArrayList<>();
-        Group group = new Group();
-        groups.add(group);
         Segment pending = new Segment();
         boolean seenSegment = false;
         boolean inTrailer = false;
+        boolean inCue = false;
+        boolean pendingExplicit = false;
+        boolean pendingTitleAd = false;
+        boolean pendingDiscontinuity = false;
 
         for (String raw : lines) {
             String line = raw.trim();
@@ -93,93 +170,376 @@ final class HlsAdFilter {
                 continue;
             }
             if (line.equals("#EXT-X-ENDLIST")) {
+                // Tags after the last segment (e.g. a trailing CUE-IN)
+                // belong before ENDLIST; keep them instead of dropping.
+                trailer.addAll(pending.tags);
+                pending = new Segment();
                 inTrailer = true;
                 trailer.add(line);
                 continue;
             }
             if (line.equals("#EXT-X-DISCONTINUITY")) {
-                if (!group.segments.isEmpty()) {
-                    group = new Group();
-                    groups.add(group);
-                }
+                pendingDiscontinuity = true;
                 continue;
             }
             if (line.startsWith("#")) {
+                if (isCueOutTag(line)) inCue = true;
+                else if (isCueInTag(line)) inCue = false;
+                else if (isBareScteTag(line)) pendingExplicit = true;
                 if (!seenSegment && pending.tags.isEmpty() && isHeaderTag(line)) {
                     header.add(line);
                 } else {
                     pending.tags.add(line);
-                    if (line.startsWith("#EXTINF")) pending.duration = parseDuration(line);
-                    if (line.startsWith("#EXT-X-KEY") || line.startsWith("#EXT-X-MAP")) group.hasKeyOrMap = true;
+                    if (line.startsWith("#EXTINF")) {
+                        pending.duration = parseDuration(line);
+                        pendingTitleAd = hasAdTitle(line);
+                    }
                 }
                 continue;
             }
             // Segment URI.
             pending.uri = line;
-            pending.host = hostOf(resolve(playlistUrl, line));
-            pending.adMarked = isAdMarked(pending.host, line);
-            group.segments.add(pending);
-            group.duration += pending.duration;
+            String resolved = resolve(playlistUrl, line);
+            pending.host = hostOf(resolved);
+            pending.prefix = prefixOf(resolved, line);
+            pending.adMarked = isAdMarked(pending.host, resolved, line);
+            pending.explicit = inCue || pendingExplicit || pendingTitleAd;
+            pending.discontinuityBefore = pendingDiscontinuity;
+            pending.index = segments.size();
+            segments.add(pending);
             seenSegment = true;
             pending = new Segment();
+            pendingExplicit = false;
+            pendingTitleAd = false;
+            pendingDiscontinuity = false;
         }
-        if (!seenSegment || groups.size() < 2 && !anyAdMarked(groups)) return playlist;
+        if (!seenSegment) return playlist;
 
-        String mainHost = majorityHost(groups);
-        if (mainHost == null) mainHost = hostOf(playlistUrl);
-
+        List<Run> runs = buildRuns(segments);
         double total = 0;
-        for (Group g : groups) total += g.duration;
+        for (Segment s : segments) total += s.duration;
         if (total <= 0) return playlist;
 
-        List<Group> kept = new ArrayList<>();
+        String mainPrefix = majorityPrefix(segments, total);
+        String mainHost = majorityHost(segments, total);
+        Map<String, Integer> prefixRunCounts = new HashMap<>();
+        for (Run run : runs) prefixRunCounts.merge(run.first().prefix, 1, Integer::sum);
+        double mainAvg = mainPrefix == null ? 0 : averageDuration(segments, mainPrefix);
+
+        for (int i = 0; i < runs.size(); i++) {
+            Run run = runs.get(i);
+            run.removed = isAdRun(run, i, runs, mainPrefix, mainHost, mainAvg, prefixRunCounts);
+        }
+        applyRegionCap(runs);
+        applyKeyMapAndIvGuards(runs, segments, header);
+
         double removed = 0;
-        for (Group g : groups) {
-            if (isAdGroup(g, mainHost, groups.size())) {
-                removed += g.duration;
-            } else {
-                kept.add(g);
+        int keptSegments = 0;
+        for (Run run : runs) {
+            if (run.removed) removed += run.duration;
+            else keptSegments += run.segments.size();
+        }
+        // Safety net: never remove half or more of the programme.
+        if (removed <= 0 || keptSegments == 0 || removed >= total / 2) return playlist;
+
+        return render(header, runs, segments, trailer);
+    }
+
+    private static List<Run> buildRuns(List<Segment> segments) {
+        List<Run> runs = new ArrayList<>();
+        Run run = null;
+        for (Segment segment : segments) {
+            Segment prev = run == null ? null : run.segments.get(run.segments.size() - 1);
+            boolean split = prev == null
+                    || segment.discontinuityBefore
+                    || !segment.prefix.equals(prev.prefix)
+                    || segment.explicit != prev.explicit
+                    || segment.adMarked != prev.adMarked;
+            if (split) {
+                run = new Run();
+                runs.add(run);
+            }
+            run.segments.add(segment);
+            run.duration += segment.duration;
+        }
+        return runs;
+    }
+
+    private static boolean isAdRun(Run run, int index, List<Run> runs, String mainPrefix,
+                                   String mainHost, double mainAvg,
+                                   Map<String, Integer> prefixRunCounts) {
+        if (run.duration <= 0) return false;
+        if (run.explicit()) return true; // region cap enforces the 180s limit
+
+        boolean head = index == 0;
+        boolean tail = index == runs.size() - 1;
+        boolean prefixDiff = mainPrefix != null && !run.first().prefix.equals(mainPrefix);
+        boolean discontinuitySeparated = run.first().discontinuityBefore
+                || (!tail && runs.get(index + 1).first().discontinuityBefore);
+
+        if (run.allAdMarked() && run.duration <= MAX_AD_GROUP_SECONDS
+                && (discontinuitySeparated || head || tail || prefixDiff)) {
+            return true;
+        }
+        if (!prefixDiff || run.duration > MAX_AD_GROUP_SECONDS) return false;
+        // A prefix that keeps coming back is CDN rotation, not an ad break.
+        if (prefixRunCounts.getOrDefault(run.first().prefix, 0) >= MAX_PREFIX_RUNS) return false;
+        boolean foreignHost = run.first().host != null && mainHost != null
+                && !run.first().host.equals(mainHost);
+        return foreignHost || run.anyAdMarked() || head || tail
+                || durationDistributionDiffers(run, mainAvg);
+    }
+
+    /**
+     * Uniform segments whose length is clearly unlike the main content
+     * (e.g.整齐 2s ad segments against 8s content segments). Needs at
+     * least two segments: a single segment is trivially "uniform".
+     */
+    private static boolean durationDistributionDiffers(Run run, double mainAvg) {
+        if (run.segments.size() < 2 || mainAvg <= 0) return false;
+        double min = Double.MAX_VALUE;
+        double max = 0;
+        for (Segment s : run.segments) {
+            min = Math.min(min, s.duration);
+            max = Math.max(max, s.duration);
+        }
+        double avg = run.duration / run.segments.size();
+        boolean uniform = max - min <= Math.max(1.0, avg * 0.1);
+        return uniform && (avg <= mainAvg * 0.7 || avg >= mainAvg * 1.8);
+    }
+
+    /** A contiguous removed region over its cap is kept whole. */
+    private static void applyRegionCap(List<Run> runs) {
+        int i = 0;
+        while (i < runs.size()) {
+            if (!runs.get(i).removed) {
+                i++;
+                continue;
+            }
+            int j = i;
+            double duration = 0;
+            boolean explicit = false;
+            while (j < runs.size() && runs.get(j).removed) {
+                duration += runs.get(j).duration;
+                explicit |= runs.get(j).explicit();
+                j++;
+            }
+            double cap = explicit ? MAX_EXPLICIT_BREAK_SECONDS : MAX_AD_GROUP_SECONDS;
+            if (duration > cap) {
+                for (int k = i; k < j; k++) runs.get(k).removed = false;
+            }
+            i = j;
+        }
+    }
+
+    /**
+     * KEY/MAP ambiguity and implicit-IV guards. A removed run is kept
+     * when the next kept segment has no KEY/MAP of its own and earlier
+     * kept state differs from the run's (which one the content needs is
+     * unknowable); when no earlier kept state exists the run's KEY/MAP
+     * is inherited instead (see {@link #render}). Mid-playlist removal
+     * in an implicit-IV encrypted playlist would shift IVs, so only
+     * head/tail runs may go there.
+     */
+    private static void applyKeyMapAndIvGuards(List<Run> runs, List<Segment> segments,
+                                               List<String> header) {
+        boolean implicitIv = hasImplicitIvKey(segments);
+        boolean sequenceParseable = mediaSequence(header) != null || !hasMediaSequence(header);
+        String keptKey = null;
+        String keptMap = null;
+        boolean keptBefore = false;
+        for (int i = 0; i < runs.size(); i++) {
+            Run run = runs.get(i);
+            if (run.removed) {
+                Segment nextKept = nextKeptSegment(runs, i);
+                if (nextKept != null) {
+                    String runKey = lastTag(run, "#EXT-X-KEY");
+                    String runMap = lastTag(run, "#EXT-X-MAP");
+                    boolean ambiguousKey = runKey != null && tagOf(nextKept, "#EXT-X-KEY") == null
+                            && keptKey != null && !keptKey.equals(runKey);
+                    boolean ambiguousMap = runMap != null && tagOf(nextKept, "#EXT-X-MAP") == null
+                            && keptMap != null && !keptMap.equals(runMap);
+                    boolean ivShift = implicitIv && keptBefore;
+                    boolean headIvUnfixable = implicitIv && !keptBefore && !sequenceParseable;
+                    if (ambiguousKey || ambiguousMap || ivShift || headIvUnfixable) {
+                        run.removed = false;
+                    }
+                }
+            }
+            if (!run.removed) {
+                keptBefore = true;
+                String key = lastTag(run, "#EXT-X-KEY");
+                if (key != null) keptKey = key;
+                String map = lastTag(run, "#EXT-X-MAP");
+                if (map != null) keptMap = map;
             }
         }
-        if (removed <= 0 || kept.isEmpty()) return playlist;
-        // Safety net: never remove half or more of the programme.
-        if (removed >= total / 2) return playlist;
-        // A removed group must not carry key/map state later segments need.
-        for (Group g : groups) {
-            if (!kept.contains(g) && g.hasKeyOrMap) return playlist;
+    }
+
+    private static String render(List<String> header, List<Run> runs,
+                                 List<Segment> segments, List<String> trailer) {
+        // KEY/MAP inheritance: last removed run before a kept segment
+        // that has none of its own and no earlier kept state. The guard
+        // pass already kept ambiguous runs, so what remains here is the
+        // "declared once, on a removed segment" case.
+        Map<Integer, List<String>> inherited = new HashMap<>();
+        String keptKey = null;
+        String keptMap = null;
+        String pendingKey = null;
+        String pendingMap = null;
+        for (int i = 0; i < runs.size(); i++) {
+            Run run = runs.get(i);
+            if (run.removed) {
+                String key = lastTag(run, "#EXT-X-KEY");
+                if (key != null && keptKey == null) pendingKey = key;
+                String map = lastTag(run, "#EXT-X-MAP");
+                if (map != null && keptMap == null) pendingMap = map;
+                continue;
+            }
+            Segment first = run.first();
+            List<String> tags = new ArrayList<>();
+            if (pendingKey != null && tagOf(first, "#EXT-X-KEY") == null) tags.add(pendingKey);
+            if (pendingMap != null && tagOf(first, "#EXT-X-MAP") == null) tags.add(pendingMap);
+            if (!tags.isEmpty()) inherited.put(first.index, tags);
+            pendingKey = null;
+            pendingMap = null;
+            String key = lastTag(run, "#EXT-X-KEY");
+            if (key != null) keptKey = key;
+            String map = lastTag(run, "#EXT-X-MAP");
+            if (map != null) keptMap = map;
         }
 
+        int headRemoved = 0;
+        for (Run run : runs) {
+            if (!run.removed) break;
+            headRemoved += run.segments.size();
+        }
+        boolean bumpSequence = headRemoved > 0 && hasImplicitIvKey(segments);
+
         StringBuilder out = new StringBuilder();
-        for (String line : header) out.append(line).append('\n');
-        for (int i = 0; i < kept.size(); i++) {
-            if (i > 0) out.append("#EXT-X-DISCONTINUITY\n");
-            for (Segment segment : kept.get(i).segments) {
-                for (String tag : segment.tags) out.append(tag).append('\n');
+        boolean sequenceWritten = false;
+        for (String line : header) {
+            if (bumpSequence && line.startsWith("#EXT-X-MEDIA-SEQUENCE")) {
+                Long sequence = mediaSequence(header);
+                out.append("#EXT-X-MEDIA-SEQUENCE:")
+                        .append((sequence == null ? 0 : sequence) + headRemoved).append('\n');
+                sequenceWritten = true;
+            } else {
+                out.append(line).append('\n');
+                if (bumpSequence && !sequenceWritten && line.startsWith("#EXTM3U")) {
+                    out.append("#EXT-X-MEDIA-SEQUENCE:").append(headRemoved).append('\n');
+                    sequenceWritten = true;
+                }
+            }
+        }
+        if (bumpSequence && !sequenceWritten) {
+            out.append("#EXT-X-MEDIA-SEQUENCE:").append(headRemoved).append('\n');
+        }
+
+        Segment previousKept = null;
+        for (Run run : runs) {
+            if (run.removed) continue;
+            for (Segment segment : run.segments) {
+                boolean gap = previousKept != null && previousKept.index != segment.index - 1;
+                if (previousKept != null && (segment.discontinuityBefore || gap)) {
+                    out.append("#EXT-X-DISCONTINUITY\n");
+                }
+                List<String> tags = inherited.get(segment.index);
+                if (tags != null) for (String tag : tags) out.append(tag).append('\n');
+                for (String tag : segment.tags) {
+                    // An orphan CUE-IN whose break was just removed.
+                    if (gap && isCueInTag(tag)) continue;
+                    out.append(tag).append('\n');
+                }
                 out.append(segment.uri).append('\n');
+                previousKept = segment;
             }
         }
         for (String line : trailer) out.append(line).append('\n');
         return out.toString();
     }
 
-    private static boolean isAdGroup(Group group, String mainHost, int groupCount) {
-        if (group.segments.isEmpty() || group.duration > MAX_AD_GROUP_SECONDS) return false;
-        if (groupCount < 2 && !allAdMarked(group)) return false;
-        for (Segment segment : group.segments) {
-            boolean foreign = segment.host != null && mainHost != null && !segment.host.equals(mainHost);
-            if (!foreign && !segment.adMarked) return false;
+    private static Segment nextKeptSegment(List<Run> runs, int fromRun) {
+        for (int i = fromRun + 1; i < runs.size(); i++) {
+            if (!runs.get(i).removed) return runs.get(i).first();
         }
-        return true;
+        return null;
     }
 
-    private static boolean allAdMarked(Group group) {
-        for (Segment segment : group.segments) if (!segment.adMarked) return false;
-        return !group.segments.isEmpty();
+    private static String lastTag(Run run, String prefix) {
+        String found = null;
+        for (Segment s : run.segments) {
+            String tag = tagOf(s, prefix);
+            if (tag != null) found = tag;
+        }
+        return found;
     }
 
-    private static boolean anyAdMarked(List<Group> groups) {
-        for (Group g : groups) for (Segment s : g.segments) if (s.adMarked) return true;
+    private static String tagOf(Segment segment, String prefix) {
+        String found = null;
+        for (String tag : segment.tags) if (tag.startsWith(prefix)) found = tag;
+        return found;
+    }
+
+    private static boolean hasImplicitIvKey(List<Segment> segments) {
+        for (Segment s : segments) {
+            for (String tag : s.tags) {
+                if (!tag.startsWith("#EXT-X-KEY")) continue;
+                String upper = tag.toUpperCase(Locale.ROOT);
+                if (upper.contains("METHOD=NONE")) continue;
+                if (!upper.contains("IV=")) return true;
+            }
+        }
         return false;
+    }
+
+    private static boolean hasMediaSequence(List<String> header) {
+        for (String line : header) if (line.startsWith("#EXT-X-MEDIA-SEQUENCE")) return true;
+        return false;
+    }
+
+    private static Long mediaSequence(List<String> header) {
+        for (String line : header) {
+            if (!line.startsWith("#EXT-X-MEDIA-SEQUENCE")) continue;
+            int colon = line.indexOf(':');
+            if (colon < 0) return null;
+            try {
+                return Long.parseLong(line.substring(colon + 1).trim());
+            } catch (NumberFormatException e) {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static boolean isCueOutTag(String line) {
+        String upper = line.toUpperCase(Locale.ROOT);
+        return upper.startsWith("#EXT-X-CUE-OUT")
+                || upper.startsWith("#EXT-X-SCTE35-OUT")
+                || (upper.startsWith("#EXT-X-DATERANGE") && upper.contains("SCTE35-OUT"))
+                || (upper.startsWith("#EXT-OATCLS-SCTE35") && upper.contains("OUT"));
+    }
+
+    private static boolean isCueInTag(String line) {
+        String upper = line.toUpperCase(Locale.ROOT);
+        return upper.startsWith("#EXT-X-CUE-IN")
+                || upper.startsWith("#EXT-X-SCTE35-IN")
+                || (upper.startsWith("#EXT-X-DATERANGE") && upper.contains("SCTE35-IN"))
+                || (upper.startsWith("#EXT-OATCLS-SCTE35") && upper.contains("IN"));
+    }
+
+    /** A bare SCTE-35 tag marks only the following segment. */
+    private static boolean isBareScteTag(String line) {
+        String upper = line.toUpperCase(Locale.ROOT);
+        return upper.startsWith("#EXT-X-SCTE35:") || upper.equals("#EXT-X-SCTE35")
+                || (upper.startsWith("#EXT-OATCLS-SCTE35") && !upper.contains("OUT")
+                && !upper.contains("IN"));
+    }
+
+    private static boolean hasAdTitle(String extinf) {
+        int comma = extinf.indexOf(',');
+        if (comma < 0 || comma == extinf.length() - 1) return false;
+        return AD_TITLE.matcher(extinf.substring(comma + 1).trim()).find();
     }
 
     private static boolean isHeaderTag(String line) {
@@ -190,6 +550,7 @@ final class HlsAdFilter {
                 || line.startsWith("#EXT-X-DISCONTINUITY-SEQUENCE")
                 || line.startsWith("#EXT-X-PLAYLIST-TYPE")
                 || line.startsWith("#EXT-X-INDEPENDENT-SEGMENTS")
+                || line.startsWith("#EXT-X-DEFINE")
                 || line.startsWith("#EXT-X-START");
     }
 
@@ -203,43 +564,71 @@ final class HlsAdFilter {
         }
     }
 
-    private static boolean containsAdMarker(String playlist) {
-        String lower = playlist.toLowerCase(Locale.ROOT);
-        for (String host : AD_HOSTS) if (lower.contains(host)) return true;
-        for (String marker : AD_PATH_MARKERS) if (lower.contains(marker)) return true;
-        return false;
-    }
-
-    private static boolean isAdMarked(String host, String uri) {
+    private static boolean isAdMarked(String host, String resolved, String uri) {
         if (host != null) {
             for (String adHost : AD_HOSTS) {
                 if (host.equals(adHost) || host.endsWith("." + adHost)) return true;
             }
+            for (String prefix : AD_HOST_PREFIXES) {
+                if (host.startsWith(prefix)) return true;
+            }
         }
-        String lower = uri.toLowerCase(Locale.ROOT);
-        for (String marker : AD_PATH_MARKERS) if (lower.contains(marker)) return true;
+        String path = pathOf(resolved);
+        if (path == null) path = uri.split("[?#]", 2)[0];
+        for (String component : path.toLowerCase(Locale.ROOT).split("/")) {
+            if (component.isEmpty()) continue;
+            for (String marker : AD_PATH_COMPONENTS) {
+                if (component.equals(marker)) return true;
+                if (component.startsWith(marker) && component.length() > marker.length()) {
+                    char next = component.charAt(marker.length());
+                    if (next == '-' || next == '_' || next == '.') return true;
+                    if (marker.length() >= 6 && Character.isDigit(next)) return true;
+                }
+            }
+        }
         return false;
     }
 
-    private static String majorityHost(List<Group> groups) {
-        Map<String, Integer> counts = new HashMap<>();
-        int total = 0;
-        for (Group g : groups) {
-            for (Segment s : g.segments) {
-                if (s.host == null) continue;
-                counts.merge(s.host, 1, Integer::sum);
-                total++;
-            }
+    /** Duration-weighted majority prefix; null when there is none. */
+    private static String majorityPrefix(List<Segment> segments, double total) {
+        Map<String, Double> weights = new HashMap<>();
+        for (Segment s : segments) weights.merge(s.prefix, s.duration, Double::sum);
+        return majority(weights, total);
+    }
+
+    private static String majorityHost(List<Segment> segments, double total) {
+        Map<String, Double> weights = new HashMap<>();
+        double hosted = 0;
+        for (Segment s : segments) {
+            if (s.host == null) continue;
+            weights.merge(s.host, s.duration, Double::sum);
+            hosted += s.duration;
         }
+        return hosted > 0 ? majority(weights, hosted) : null;
+    }
+
+    private static String majority(Map<String, Double> weights, double total) {
         String best = null;
-        int bestCount = 0;
-        for (Map.Entry<String, Integer> entry : counts.entrySet()) {
-            if (entry.getValue() > bestCount) {
+        double bestWeight = 0;
+        for (Map.Entry<String, Double> entry : weights.entrySet()) {
+            if (entry.getValue() > bestWeight) {
                 best = entry.getKey();
-                bestCount = entry.getValue();
+                bestWeight = entry.getValue();
             }
         }
-        return bestCount * 2 > total ? best : null;
+        return bestWeight * 2 > total ? best : null;
+    }
+
+    private static double averageDuration(List<Segment> segments, String prefix) {
+        double duration = 0;
+        int count = 0;
+        for (Segment s : segments) {
+            if (s.prefix.equals(prefix)) {
+                duration += s.duration;
+                count++;
+            }
+        }
+        return count == 0 ? 0 : duration / count;
     }
 
     private static String resolve(String base, String uri) {
@@ -258,5 +647,36 @@ final class HlsAdFilter {
         } catch (RuntimeException e) {
             return null;
         }
+    }
+
+    private static String pathOf(String url) {
+        if (url == null) return null;
+        try {
+            return URI.create(url).getPath();
+        } catch (RuntimeException e) {
+            return null;
+        }
+    }
+
+    /** Scheme + host + directory of the segment URL. */
+    private static String prefixOf(String resolved, String uri) {
+        try {
+            URI parsed = URI.create(resolved);
+            String path = parsed.getPath();
+            if (path != null && parsed.getHost() != null) {
+                int slash = path.lastIndexOf('/');
+                String dir = slash < 0 ? "/" : path.substring(0, slash + 1);
+                StringBuilder prefix = new StringBuilder();
+                if (parsed.getScheme() != null) prefix.append(parsed.getScheme().toLowerCase(Locale.ROOT)).append("://");
+                prefix.append(parsed.getHost().toLowerCase(Locale.ROOT));
+                if (parsed.getPort() >= 0) prefix.append(':').append(parsed.getPort());
+                return prefix.append(dir).toString();
+            }
+        } catch (RuntimeException ignored) {
+            // Fall through to the raw URI directory.
+        }
+        String path = uri.split("[?#]", 2)[0];
+        int slash = path.lastIndexOf('/');
+        return slash < 0 ? "" : path.substring(0, slash + 1);
     }
 }
