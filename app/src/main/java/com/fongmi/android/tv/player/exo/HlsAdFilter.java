@@ -42,6 +42,13 @@ import java.util.regex.Pattern;
  *       what catches same-host Chinese VOD pre-/mid-rolls served from a
  *       different path prefix. Same host <em>and</em> same prefix is
  *       never removed on clustering alone.</li>
+ *   <li><b>量子 (lziapi) signature</b>: on a {@code vip.lz}/{@code hd.lz}/
+ *       {@code v.cdnlz} host, a discontinuity-separated run of at most
+ *       {@link #MAX_AD_GROUP_SECONDS} whose first segment duration is
+ *       6.433333s, 6.666667s or 15.x s is removed even when it shares
+ *       host and prefix with the content (the stitched 澳门 ad breaks
+ *       those CDNs insert). A lone run (whole playlist) is never
+ *       removed this way.</li>
  * </ul>
  *
  * <p>Safety caps, applied after the signals: a contiguous removed region
@@ -59,7 +66,8 @@ import java.util.regex.Pattern;
  *
  * <p>Known limits: server-side ad insertion stitched into the main
  * prefix with no markers (SSAI) is indistinguishable from content and is
- * kept; live and DASH/MPD playlists are not filtered here.
+ * kept, apart from the host-scoped 量子 signature above; live and
+ * DASH/MPD playlists are not filtered here.
  */
 final class HlsAdFilter {
 
@@ -96,6 +104,11 @@ final class HlsAdFilter {
             "ad-server", "preroll", "pre-roll", "midroll", "mid-roll",
             "postroll", "post-roll", "commercial", "commercials", "sponsor",
             "sponsored", "gg", "vast", "vpaid",
+    };
+
+    /** Host fragments of the 量子 (lziapi) CDNs that stitch ad breaks. */
+    private static final String[] LIANGZI_HOST_MARKERS = {
+            "vip.lz", "hd.lz", "v.cdnlz",
     };
 
     /** EXTINF title keywords; {@code ad} only as a whole word. */
@@ -226,9 +239,10 @@ final class HlsAdFilter {
         for (Run run : runs) prefixRunCounts.merge(run.first().prefix, 1, Integer::sum);
         double mainAvg = mainPrefix == null ? 0 : averageDuration(segments, mainPrefix);
 
+        boolean liangzi = isLiangziHost(hostOf(playlistUrl)) || isLiangziHost(mainHost);
         for (int i = 0; i < runs.size(); i++) {
             Run run = runs.get(i);
-            run.removed = isAdRun(run, i, runs, mainPrefix, mainHost, mainAvg, prefixRunCounts);
+            run.removed = isAdRun(run, i, runs, mainPrefix, mainHost, mainAvg, prefixRunCounts, liangzi);
         }
         applyRegionCap(runs);
         applyKeyMapAndIvGuards(runs, segments, header);
@@ -267,7 +281,7 @@ final class HlsAdFilter {
 
     private static boolean isAdRun(Run run, int index, List<Run> runs, String mainPrefix,
                                    String mainHost, double mainAvg,
-                                   Map<String, Integer> prefixRunCounts) {
+                                   Map<String, Integer> prefixRunCounts, boolean liangzi) {
         if (run.duration <= 0) return false;
         if (run.explicit()) return true; // region cap enforces the 180s limit
 
@@ -281,6 +295,14 @@ final class HlsAdFilter {
                 && (discontinuitySeparated || head || tail || prefixDiff)) {
             return true;
         }
+        // 量子 stitched break: same host/prefix as content, so only the
+        // host + discontinuity separation + first-segment duration
+        // signature identifies it. Never a lone run (whole playlist).
+        if (liangzi && runs.size() > 1 && discontinuitySeparated
+                && run.duration <= MAX_AD_GROUP_SECONDS
+                && isLiangziAdDuration(run.first().duration)) {
+            return true;
+        }
         if (!prefixDiff || run.duration > MAX_AD_GROUP_SECONDS) return false;
         // A prefix that keeps coming back is CDN rotation, not an ad break.
         if (prefixRunCounts.getOrDefault(run.first().prefix, 0) >= MAX_PREFIX_RUNS) return false;
@@ -288,6 +310,19 @@ final class HlsAdFilter {
                 && !run.first().host.equals(mainHost);
         return foreignHost || run.anyAdMarked() || head || tail
                 || durationDistributionDiffers(run, mainAvg);
+    }
+
+    private static boolean isLiangziHost(String host) {
+        if (host == null) return false;
+        for (String marker : LIANGZI_HOST_MARKERS) if (host.contains(marker)) return true;
+        return false;
+    }
+
+    /** First-segment durations of 量子 ad breaks: 6.433333, 6.666667, 15.x. */
+    private static boolean isLiangziAdDuration(double duration) {
+        return Math.abs(duration - 6.433333) <= 0.01
+                || Math.abs(duration - 6.666667) <= 0.01
+                || (duration >= 15.0 && duration < 16.0);
     }
 
     /**
