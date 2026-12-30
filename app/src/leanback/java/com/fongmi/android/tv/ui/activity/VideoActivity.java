@@ -79,6 +79,7 @@ import com.fongmi.android.tv.setting.DanmakuSetting;
 import com.fongmi.android.tv.setting.CustomSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.ui.adapter.ArrayAdapter;
+import com.fongmi.android.tv.ui.custom.TranslateLanguageMenu;
 import com.fongmi.android.tv.ui.adapter.EpisodeAdapter;
 import com.fongmi.android.tv.ui.adapter.FlagAdapter;
 import com.fongmi.android.tv.ui.adapter.PartAdapter;
@@ -406,6 +407,9 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         mBinding.content.setOnClickListener(view -> onContent());
         mBinding.control.action.text.setOnClickListener(this::onTrack);
         mBinding.control.action.translate.setOnClickListener(view -> onTranslateToggle());
+        mBinding.control.action.translateLanguage.setOnClickListener(view -> TranslateLanguageMenu.show(this, player(), this::updateTranslateButton));
+        mBinding.control.action.translateLanguage.setUpListener(() -> TranslateLanguageMenu.cycle(player(), -1, this::updateTranslateButton));
+        mBinding.control.action.translateLanguage.setDownListener(() -> TranslateLanguageMenu.cycle(player(), 1, this::updateTranslateButton));
         mBinding.control.action.audio.setOnClickListener(this::onTrack);
         mBinding.control.action.video.setOnClickListener(this::onTrack);
         mBinding.control.action.ending.setUpListener(this::onEndingAdd);
@@ -1589,6 +1593,7 @@ public class VideoActivity extends PlaybackActivity implements VodPlaybackHost, 
         boolean on = player().isAudioSubtitleTranslationEnabled();
         mBinding.control.action.translate.setText(on ? R.string.local_speech_toggle_on : R.string.local_speech_toggle_off);
         mBinding.control.action.translate.setSelected(on);
+        mBinding.control.action.translateLanguage.setText(TranslateLanguageMenu.label(this));
     }
 
     private void showControl(View view) {

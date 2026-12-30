@@ -1369,6 +1369,31 @@ public class PlayerManager implements ParseCallback {
     }
 
     /**
+     * Switch the recognition language pack from the playback bar.
+     * Writes the same setting the settings page reads; a running
+     * session restarts recognition with the new pack at once, and
+     * a pack that is not downloaded yet stops the old session and
+     * prompts to download it in settings instead of silently
+     * keeping the previous language. Returns whether the new pack
+     * is installed.
+     */
+    public boolean switchLocalSpeechLanguagePack(String pack) {
+        if (pack == null || !AudioTranslationSetting.SOURCE_LANGUAGE_PACKS.contains(pack)) return AudioTranslationSetting.isLocalSpeechPackInstalled();
+        boolean wasRunning = isAudioSubtitleTranslationEnabled();
+        AudioTranslationSetting.putSourceLanguagePack(pack);
+        autoSpeechManualStopKey = null;
+        autoSpeechFailedKey = null;
+        autoSpeechNotices.remove(R.string.local_speech_auto_pack_missing);
+        if (wasRunning) stopAudioSubtitleTranslation();
+        if (!AudioTranslationSetting.isLocalSpeechPackInstalled()) {
+            Notify.show(R.string.local_speech_auto_pack_missing);
+            return false;
+        }
+        if (wasRunning || AudioTranslationSetting.isLocalSpeechEnabled()) attemptAutoLocalSpeech();
+        return true;
+    }
+
+    /**
      * Live subtitle translation carry-over. Channel zaps, line switches
      * and refreshes all funnel through prepareForReplacement(), engine
      * replacement, or a player error, each of which cancels subtitle

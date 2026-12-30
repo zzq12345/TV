@@ -59,6 +59,7 @@ import com.fongmi.android.tv.setting.CustomSetting;
 import com.fongmi.android.tv.setting.LiveSetting;
 import com.fongmi.android.tv.setting.PlayerSetting;
 import com.fongmi.android.tv.ui.adapter.ChannelAdapter;
+import com.fongmi.android.tv.ui.custom.TranslateLanguageMenu;
 import com.fongmi.android.tv.ui.adapter.EpgDataAdapter;
 import com.fongmi.android.tv.ui.adapter.GroupAdapter;
 import com.fongmi.android.tv.ui.custom.LiveInput;
@@ -204,6 +205,9 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         mBinding.epgData.setListener(this);
         mBinding.control.action.text.setOnClickListener(this::onTrack);
         mBinding.control.action.translate.setOnClickListener(view -> onTranslateToggle());
+        mBinding.control.action.translateLanguage.setOnClickListener(view -> TranslateLanguageMenu.show(this, player(), this::updateTranslateButton));
+        mBinding.control.action.translateLanguage.setUpListener(() -> TranslateLanguageMenu.cycle(player(), -1, this::updateTranslateButton));
+        mBinding.control.action.translateLanguage.setDownListener(() -> TranslateLanguageMenu.cycle(player(), 1, this::updateTranslateButton));
         mBinding.control.action.audio.setOnClickListener(this::onTrack);
         mBinding.control.action.video.setOnClickListener(this::onTrack);
         mBinding.control.action.home.setOnClickListener(view -> onHome());
@@ -683,6 +687,7 @@ public class LiveActivity extends PlaybackActivity implements GroupAdapter.OnCli
         boolean on = player().isAudioSubtitleTranslationEnabled();
         mBinding.control.action.translate.setText(on ? R.string.local_speech_toggle_on : R.string.local_speech_toggle_off);
         mBinding.control.action.translate.setSelected(on);
+        mBinding.control.action.translateLanguage.setText(TranslateLanguageMenu.label(this));
     }
 
     private void showControl(View view) {

@@ -81,6 +81,12 @@
             android:layout_marginEnd="8dp"
             android:text="@string/local_speech_toggle_off" />
 
+        <com.fongmi.android.tv.ui.custom.CustomUpDownView
+            android:id="@+id/translateLanguage"
+            style="@style/Control"
+            android:layout_marginEnd="8dp"
+            android:text="@string/local_speech_choose_source" />
+
         <com.google.android.material.textview.MaterialTextView
             android:id="@+id/audio"
             style="@style/Control"

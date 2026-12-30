@@ -131,4 +131,6 @@
     <string name="local_speech_toggle_on">翻譯：開</string>
     <string name="local_speech_toggle_off">翻譯：關</string>
     <string name="local_speech_stopped">即時語音翻譯已關閉。</string>
+    <string name="local_speech_language_button">語言：%1$s</string>
+    <string name="local_speech_pack_missing_suffix">%1$s（未下載）</string>
 </resources>
