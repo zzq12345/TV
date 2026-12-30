@@ -36,6 +36,8 @@ public final class AudioTranslationSetting {
     public static final List<String> SOURCE_LANGUAGE_PACKS = List.of("zh", "yue", "de", "en", "fr", "es", "ja", "ko", "zh-en");
     public static final String DEFAULT_SOURCE_LANGUAGE_PACK = "zh-en";
     public static final String BACKEND_OFF = "off";
+    /** On-device ML Kit translation; needs its model downloaded once. */
+    public static final String BACKEND_LOCAL_OFFLINE = "local_offline";
     /** Legacy value from before backends were split; read as Google. */
     public static final String BACKEND_FREE = "free";
     public static final String BACKEND_YOUDAO = "youdao";
@@ -46,7 +48,7 @@ public final class AudioTranslationSetting {
     public static final String BACKEND_MYMEMORY = "mymemory";
     public static final String BACKEND_LLM = "llm";
     public static final String BACKEND_MTRAN = "mtran";
-    public static final List<String> TRANSLATION_BACKENDS = List.of(BACKEND_OFF, BACKEND_YOUDAO, BACKEND_BING, BACKEND_DEEPL, BACKEND_TENCENT, BACKEND_GOOGLE, BACKEND_MYMEMORY, BACKEND_MTRAN, BACKEND_LLM);
+    public static final List<String> TRANSLATION_BACKENDS = List.of(BACKEND_OFF, BACKEND_LOCAL_OFFLINE, BACKEND_YOUDAO, BACKEND_BING, BACKEND_DEEPL, BACKEND_TENCENT, BACKEND_GOOGLE, BACKEND_MYMEMORY, BACKEND_MTRAN, BACKEND_LLM);
     public static final String DISPLAY_BILINGUAL = "bilingual";
     public static final String DISPLAY_TRANSLATED = "translated";
     public static final String DISPLAY_ORIGINAL = "original";
@@ -119,12 +121,15 @@ public final class AudioTranslationSetting {
 
     /**
      * Whether the selected translation backend can actually translate.
-     * Off and the free backends need no connection details; the
+     * Off, the local offline backend and the free backends need no
+     * connection details (a not-yet-downloaded local model falls back
+     * at translate time instead of disabling the backend here); the
      * large-model and MTranServer backends need their address (and
      * model) filled in, otherwise subtitles show the original only.
      */
     public static boolean isTranslationBackendConfigured() {
         String backend = getTranslationBackend();
+        if (BACKEND_LOCAL_OFFLINE.equals(backend)) return true;
         if (BACKEND_LLM.equals(backend)) return !getLlmUrl().isBlank() && !getLlmModel().isBlank();
         if (BACKEND_MTRAN.equals(backend)) return !getMtranUrl().isBlank();
         return true;

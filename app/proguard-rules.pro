@@ -65,3 +65,13 @@
 # accessed from native code by name; R8 must not rename or shrink them.
 -keep class com.k2fsa.sherpa.onnx.** { *; }
 -dontwarn com.k2fsa.sherpa.onnx.**
+
+# ML Kit Translation (com.google.mlkit:translate) and its Play services /
+# Firebase transitive deps ship their own consumer R8 rules in their AARs
+# (Xivimate release builds rely on those alone), so no broad
+# -keep com.google.mlkit.** / com.google.android.gms.** here. Only mirror
+# the ComponentRegistrar keep already used by runtime/proguard-rules.pro
+# for ML Kit OCR, since registrars are instantiated by name.
+-keepclassmembers class com.google.mlkit.** implements com.google.firebase.components.ComponentRegistrar {
+    public <init>();
+}

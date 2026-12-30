@@ -154,6 +154,10 @@ dependencies {
     implementation libs.lottie
     implementation libs.material
     implementation libs.materialdesigncolors
+    // On-device ML Kit translation for the local offline subtitle
+    // backend; models download once into app storage, then offline.
+    // The AAR ships its own consumer R8 rules, no app keep needed.
+    implementation libs.mlkit.translate
     implementation libs.jsoup
     // tar.bz2 extraction for the on-device sherpa-onnx ASR model download.
     implementation libs.commons.compress

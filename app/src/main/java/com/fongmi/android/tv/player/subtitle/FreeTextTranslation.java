@@ -101,9 +101,26 @@ public final class FreeTextTranslation {
     public static String translate(String backend, String text, String target, long timeoutMs,
                                    String llmUrl, String llmKey, String llmModel,
                                    String mtranUrl, String mtranToken) throws IOException {
+        return translate(backend, text, target, timeoutMs, llmUrl, llmKey, llmModel, mtranUrl, mtranToken, true);
+    }
+
+    /**
+     * {@code allowFallback} only affects the local offline backend:
+     * playback falls back local → Google free → custom large model
+     * (when configured), while the settings probe passes false so the
+     * test proves the local model itself and reports a
+     * not-downloaded model as the failure it is.
+     */
+    private static String translate(String backend, String text, String target, long timeoutMs,
+                                    String llmUrl, String llmKey, String llmModel,
+                                    String mtranUrl, String mtranToken,
+                                    boolean allowFallback) throws IOException {
         if (text == null || text.isBlank()) return text == null ? "" : text;
         if (target == null || target.isBlank()) throw new IOException("Missing target language");
         return switch (backend == null ? "" : backend) {
+            case AudioTranslationSetting.BACKEND_LOCAL_OFFLINE -> allowFallback
+                    ? translateWithLocalOfflineFallback(text, target, timeoutMs, llmUrl, llmKey, llmModel)
+                    : LocalOfflineTranslation.translate(text, AudioTranslationSetting.getSourceLanguagePack(), target, timeoutMs);
             case AudioTranslationSetting.BACKEND_YOUDAO -> translateWithYoudao(text, target, timeoutMs);
             case AudioTranslationSetting.BACKEND_BING -> translateWithBing(text, target, timeoutMs);
             case AudioTranslationSetting.BACKEND_DEEPL -> translateWithDeepl(text, target, timeoutMs);
@@ -126,7 +143,11 @@ public final class FreeTextTranslation {
     /**
      * Tests the selected backend with a sample sentence and reports
      * connectivity and latency. Blocking; call off the main thread.
-     * The "off" backend always passes (nothing to test).
+     * The "off" backend always passes (nothing to test). The local
+     * offline backend is tested as itself only, never through the
+     * playback fallback chain, and a model that is not downloaded yet
+     * for the current recognition pack / target pair fails the test
+     * even when the English sample alone would need no model.
      */
     public static ProbeResult probe(String backend, String target,
                                     String llmUrl, String llmKey, String llmModel,
@@ -134,8 +155,9 @@ public final class FreeTextTranslation {
         if (AudioTranslationSetting.BACKEND_OFF.equals(backend)) return new ProbeResult(true, 0, "");
         long startedAt = System.nanoTime();
         try {
+            if (AudioTranslationSetting.BACKEND_LOCAL_OFFLINE.equals(backend)) checkLocalModelDownloaded(target);
             String translated = translate(backend, "Hello, this is a translation test.", target, 10_000,
-                    llmUrl, llmKey, llmModel, mtranUrl, mtranToken);
+                    llmUrl, llmKey, llmModel, mtranUrl, mtranToken, false);
             long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
             if (translated == null || translated.isBlank()) return new ProbeResult(false, elapsedMs, "empty result");
             return new ProbeResult(true, elapsedMs, translated.strip());
@@ -144,6 +166,83 @@ public final class FreeTextTranslation {
             String detail = e.getMessage();
             return new ProbeResult(false, elapsedMs, detail == null ? e.getClass().getSimpleName() : detail);
         }
+    }
+
+    /**
+     * Playback chain for the local offline backend: on-device first,
+     * then Google free, then the custom large model when one is
+     * configured. The local step keeps at most two thirds of the
+     * budget (and at most the on-device default) so a slow box still
+     * leaves time for Google; the large model, when reached, gets at
+     * least the original budget because it is never fast. Every
+     * step's failure is named in the final error.
+     */
+    private static String translateWithLocalOfflineFallback(String text, String target, long timeoutMs,
+                                                            String llmUrl, String llmKey, String llmModel) throws IOException {
+        long budgetMs = Math.max(1, timeoutMs);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
+        StringBuilder failures = new StringBuilder();
+        long localBudgetMs = Math.min(LocalOfflineTranslation.DEFAULT_TRANSLATE_TIMEOUT_MS,
+                Math.max(500, budgetMs * 2 / 3));
+        try {
+            String translated = LocalOfflineTranslation.translate(text,
+                    AudioTranslationSetting.getSourceLanguagePack(), target, localBudgetMs);
+            if (!translated.isBlank()) return translated;
+            failures.append("local offline returned empty translation");
+        } catch (IOException | RuntimeException e) {
+            failures.append("local offline failed: ").append(messageOf(e));
+        }
+        long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+        if (remainingMs > 0) {
+            try {
+                String translated = translateWith(Service.GOOGLE_GTX, text, target, remainingMs);
+                if (!translated.isBlank()) return translated;
+                failures.append("; Google free returned empty translation");
+            } catch (IOException | RuntimeException e) {
+                failures.append("; Google free failed: ").append(messageOf(e));
+            }
+        } else {
+            failures.append("; Google free skipped: no time left");
+        }
+        boolean llmConfigured = llmUrl != null && !llmUrl.isBlank() && llmModel != null && !llmModel.isBlank();
+        if (llmConfigured) {
+            remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            try {
+                return translateWithLlm(text, target, Math.max(remainingMs, Math.min(15_000, budgetMs)),
+                        llmUrl, llmKey, llmModel);
+            } catch (IOException | RuntimeException e) {
+                failures.append("; custom large model failed: ").append(messageOf(e));
+            }
+        }
+        throw new IOException(failures.toString());
+    }
+
+    /**
+     * Probe pre-check for the local offline backend: the model pair
+     * the settings download row manages (recognition pack → target)
+     * must really be on the device. Cantonese packs and unsupported
+     * targets fail here instead of passing on the English sample.
+     */
+    private static void checkLocalModelDownloaded(String target) throws IOException {
+        String pack = AudioTranslationSetting.getSourceLanguagePack();
+        String targetTag = LocalOfflineTranslation.mlKitTag(target);
+        if (targetTag == null) throw new IOException("local translation does not support target language " + target);
+        String sourceTag = LocalOfflineTranslation.settingsSourceTag(pack, target);
+        if (sourceTag == null) {
+            throw new IOException("local translation does not support recognition pack " + pack
+                    + " (Cantonese has no ML Kit model)");
+        }
+        for (String language : LocalOfflineTranslation.downloadable(sourceTag, targetTag)) {
+            if (!LocalOfflineTranslation.isDownloaded(language)) {
+                throw new IOException("local translation model for " + language + " is not downloaded"
+                        + " (Settings → Live translation → Download local translation model)");
+            }
+        }
+    }
+
+    private static String messageOf(Throwable e) {
+        String message = e.getMessage();
+        return message == null || message.isBlank() ? e.getClass().getSimpleName() : message;
     }
 
     private static final String USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36 Edg/126.0";

@@ -14,6 +14,7 @@ import com.fongmi.android.tv.databinding.ViewLocalSpeechTranslationSettingsBindi
 import com.fongmi.android.tv.player.audio.AudioTranslationService;
 import com.fongmi.android.tv.player.audio.SherpaModelManager;
 import com.fongmi.android.tv.player.subtitle.FreeTextTranslation;
+import com.fongmi.android.tv.player.subtitle.LocalOfflineTranslation;
 import com.fongmi.android.tv.setting.AudioTranslationSetting;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 
@@ -36,7 +37,22 @@ import java.util.function.IntConsumer;
  */
 public final class LocalSpeechTranslationSettings {
 
-    private static final List<String> BACKENDS = AudioTranslationSetting.TRANSLATION_BACKENDS;
+    private static final List<String> BACKENDS = backends();
+
+    /**
+     * Backend picker order: whatever
+     * {@link AudioTranslationSetting#TRANSLATION_BACKENDS} declares,
+     * with the local offline backend guaranteed present (right after
+     * "off") even if that list has not picked it up yet.
+     */
+    private static List<String> backends() {
+        List<String> backends = new java.util.ArrayList<>(AudioTranslationSetting.TRANSLATION_BACKENDS);
+        if (!backends.contains(AudioTranslationSetting.BACKEND_LOCAL_OFFLINE)) {
+            int off = backends.indexOf(AudioTranslationSetting.BACKEND_OFF);
+            backends.add(off >= 0 ? off + 1 : 0, AudioTranslationSetting.BACKEND_LOCAL_OFFLINE);
+        }
+        return List.copyOf(backends);
+    }
     private static final List<String> DISPLAY_MODES = List.of(AudioTranslationSetting.DISPLAY_BILINGUAL, AudioTranslationSetting.DISPLAY_TRANSLATED, AudioTranslationSetting.DISPLAY_ORIGINAL);
     // Simplified Chinese first, then Traditional Chinese, then English:
     // the two Chinese variants are the point of this setting, so they
@@ -55,6 +71,9 @@ public final class LocalSpeechTranslationSettings {
     private boolean closed;
     private boolean downloading;
     private int downloadPercent;
+    // A local offline model download/delete is running on a thread.
+    private boolean localOfflineBusy;
+    private boolean localOfflineDeleting;
 
     public LocalSpeechTranslationSettings(ViewGroup container) {
         this.context = container.getContext();
@@ -80,6 +99,8 @@ public final class LocalSpeechTranslationSettings {
         binding.localSpeechPackDelete.setOnClickListener(view -> onPackDelete());
         binding.localSpeechTargetLanguage.setOnClickListener(view -> chooseTargetLanguage());
         binding.localSpeechBackend.setOnClickListener(view -> chooseBackend());
+        binding.localSpeechLocalOfflineDownload.setOnClickListener(view -> onLocalOfflineDownload());
+        binding.localSpeechLocalOfflineDelete.setOnClickListener(view -> onLocalOfflineDelete());
         binding.localSpeechDisplayMode.setOnClickListener(view -> chooseDisplayMode());
         binding.localSpeechLlmUrl.setText(AudioTranslationSetting.getLlmUrl());
         binding.localSpeechLlmKey.setText(AudioTranslationSetting.getLlmKey());
@@ -142,9 +163,17 @@ public final class LocalSpeechTranslationSettings {
         boolean backendMissing = (AudioTranslationSetting.BACKEND_LLM.equals(draftBackend)
                 && (text(binding.localSpeechLlmUrl).isEmpty() || text(binding.localSpeechLlmModel).isEmpty()))
                 || (AudioTranslationSetting.BACKEND_MTRAN.equals(draftBackend) && text(binding.localSpeechMtranUrl).isEmpty());
+        // Local offline selected but its model is not on the device
+        // (or the recognition language has no local model at all,
+        // e.g. Cantonese): say so instead of a plain "saved", since
+        // subtitles would silently stay on the recognized original.
+        boolean localOfflineMissing = AudioTranslationSetting.BACKEND_LOCAL_OFFLINE.equals(draftBackend)
+                && !LocalOfflineTranslation.isReady(draftSourcePack, draftTargetLanguage);
         int message = backendMissing ? R.string.local_speech_saved_backend_missing
+                : packMissing && localOfflineMissing ? R.string.local_speech_saved_pack_and_local_offline_missing
+                : localOfflineMissing ? R.string.local_speech_saved_local_offline_missing
                 : packMissing ? R.string.local_speech_saved_pack_missing : R.string.local_speech_saved;
-        int duration = backendMissing || packMissing ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT;
+        int duration = backendMissing || packMissing || localOfflineMissing ? Toast.LENGTH_LONG : Toast.LENGTH_SHORT;
         App.post(() -> Toast.makeText(context, message, duration).show());
     }
 
@@ -153,6 +182,7 @@ public final class LocalSpeechTranslationSettings {
         choose(R.string.local_speech_choose_source, packs, this::sourcePackName, draftSourcePack, which -> {
             draftSourcePack = packs.get(which);
             hidePackFeedback();
+            hideLocalOfflineFeedback();
             refresh();
         });
     }
@@ -160,6 +190,7 @@ public final class LocalSpeechTranslationSettings {
     private void chooseTargetLanguage() {
         choose(R.string.local_speech_choose_target, TARGET_LANGUAGES, this::targetLanguageName, draftTargetLanguage, which -> {
             draftTargetLanguage = TARGET_LANGUAGES.get(which);
+            hideLocalOfflineFeedback();
             refresh();
         });
     }
@@ -167,6 +198,7 @@ public final class LocalSpeechTranslationSettings {
     private void chooseBackend() {
         choose(R.string.local_speech_choose_backend, BACKENDS, this::backendName, draftBackend, which -> {
             draftBackend = BACKENDS.get(which);
+            hideLocalOfflineFeedback();
             refresh();
         });
     }
@@ -260,7 +292,95 @@ public final class LocalSpeechTranslationSettings {
         binding.localSpeechDisplayMode.setText(context.getString(R.string.local_speech_display_mode, displayModeName(draftDisplayMode)));
         binding.localSpeechLlmFields.setVisibility(AudioTranslationSetting.BACKEND_LLM.equals(draftBackend) ? View.VISIBLE : View.GONE);
         binding.localSpeechMtranFields.setVisibility(AudioTranslationSetting.BACKEND_MTRAN.equals(draftBackend) ? View.VISIBLE : View.GONE);
+        binding.localSpeechLocalOfflineFields.setVisibility(AudioTranslationSetting.BACKEND_LOCAL_OFFLINE.equals(draftBackend) ? View.VISIBLE : View.GONE);
         refreshPack();
+        refreshLocalOffline();
+    }
+
+    /**
+     * Local offline model state for the draft recognition pack and
+     * target language. Only shown while that backend is selected;
+     * the caveats (one-time ~30 MB download through the Google model
+     * service, no Google services on e.g. the N1 may fail, ML Kit
+     * models cannot be imported manually, no Cantonese, offline
+     * afterwards) are the static description under the status line.
+     */
+    private void refreshLocalOffline() {
+        if (!AudioTranslationSetting.BACKEND_LOCAL_OFFLINE.equals(draftBackend)) return;
+        if (localOfflineBusy) {
+            binding.localSpeechLocalOfflineStatus.setText(localOfflineDeleting
+                    ? R.string.local_speech_local_offline_deleting
+                    : R.string.local_speech_local_offline_downloading);
+            binding.localSpeechLocalOfflineDownload.setEnabled(false);
+            binding.localSpeechLocalOfflineDelete.setEnabled(false);
+            return;
+        }
+        String sourceTag = LocalOfflineTranslation.settingsSourceTag(draftSourcePack, draftTargetLanguage);
+        if (sourceTag == null || sourceTag.isEmpty()) {
+            // No local model for this recognition language (Cantonese).
+            binding.localSpeechLocalOfflineStatus.setText(R.string.local_speech_local_offline_unsupported);
+            binding.localSpeechLocalOfflineDownload.setEnabled(false);
+            binding.localSpeechLocalOfflineDelete.setEnabled(false);
+            return;
+        }
+        boolean ready = LocalOfflineTranslation.isReady(draftSourcePack, draftTargetLanguage);
+        binding.localSpeechLocalOfflineStatus.setText(context.getString(ready
+                ? R.string.local_speech_local_offline_ready
+                : R.string.local_speech_local_offline_not_downloaded, sourceTag, targetLanguageName(draftTargetLanguage)));
+        binding.localSpeechLocalOfflineDownload.setEnabled(!ready);
+        binding.localSpeechLocalOfflineDelete.setEnabled(ready);
+    }
+
+    private void onLocalOfflineDownload() {
+        runLocalOffline(false);
+    }
+
+    private void onLocalOfflineDelete() {
+        runLocalOffline(true);
+    }
+
+    /** Download/delete is immediate (files on disk), like language packs; both calls block, so they run off the UI thread. */
+    private void runLocalOffline(boolean delete) {
+        if (localOfflineBusy) return;
+        String pack = draftSourcePack;
+        String target = draftTargetLanguage;
+        localOfflineBusy = true;
+        localOfflineDeleting = delete;
+        hideLocalOfflineFeedback();
+        refresh();
+        new Thread(() -> {
+            boolean failed = false;
+            try {
+                if (delete) LocalOfflineTranslation.delete(pack, target);
+                else LocalOfflineTranslation.download(pack, target);
+            } catch (Exception | LinkageError e) {
+                // Includes the no-Google-services download failure;
+                // the feedback line explains it instead of crashing.
+                failed = true;
+            }
+            boolean result = failed;
+            App.post(() -> {
+                localOfflineBusy = false;
+                localOfflineDeleting = false;
+                if (closed) return;
+                refresh();
+                boolean done = delete
+                        ? !LocalOfflineTranslation.isReady(pack, target)
+                        : LocalOfflineTranslation.isReady(pack, target);
+                if (result || !done) showLocalOfflineFeedback(delete
+                        ? R.string.local_speech_local_offline_delete_failed
+                        : R.string.local_speech_local_offline_download_failed);
+            });
+        }, delete ? "Local offline model delete" : "Local offline model download").start();
+    }
+
+    private void showLocalOfflineFeedback(@StringRes int message) {
+        binding.localSpeechLocalOfflineFeedback.setText(message);
+        binding.localSpeechLocalOfflineFeedback.setVisibility(View.VISIBLE);
+    }
+
+    private void hideLocalOfflineFeedback() {
+        binding.localSpeechLocalOfflineFeedback.setVisibility(View.GONE);
     }
 
     private void refreshPack() {
@@ -329,6 +449,7 @@ public final class LocalSpeechTranslationSettings {
             case AudioTranslationSetting.BACKEND_MYMEMORY -> R.string.local_speech_backend_mymemory;
             case AudioTranslationSetting.BACKEND_LLM -> R.string.local_speech_backend_llm;
             case AudioTranslationSetting.BACKEND_MTRAN -> R.string.local_speech_backend_mtran;
+            case AudioTranslationSetting.BACKEND_LOCAL_OFFLINE -> R.string.local_speech_backend_local_offline;
             default -> R.string.local_speech_backend_google;
         };
         return context.getString(name);
