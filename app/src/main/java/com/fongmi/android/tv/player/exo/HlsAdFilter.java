@@ -49,6 +49,18 @@ import java.util.regex.Pattern;
  *       host and prefix with the content (the stitched 澳门 ad breaks
  *       those CDNs insert). A lone run (whole playlist) is never
  *       removed this way.</li>
+ *   <li><b>Auto-detected discontinuity break</b>: in a programme of at
+ *       least {@link #MIN_PROGRAMME_SECONDS}, a run of at most
+ *       {@link #MAX_AUTO_BREAK_SECONDS} that is discontinuity-separated
+ *       on every side it has (head: discontinuity after it; tail:
+ *       before it; mid: both) and whose neighbouring run(s) are each
+ *       at least {@link #MIN_NEIGHBOUR_SECONDS} and many times longer
+ *       is a stitched ad break, whatever the host, prefix or segment
+ *       durations. A single such break is only auto-removed when it is
+ *       at most {@link #MAX_SINGLE_AUTO_BREAK_SECONDS} (the usual
+ *       15-30s 澳门 spot); a longer one needs at least one more
+ *       candidate break in the same playlist (repeated short breaks
+ *       amid long content are ads, a lone 45s chunk may be a scene).</li>
  * </ul>
  *
  * <p>Safety caps, applied after the signals: a contiguous removed region
@@ -65,9 +77,11 @@ import java.util.regex.Pattern;
  * Anything ambiguous returns the original playlist unchanged.
  *
  * <p>Known limits: server-side ad insertion stitched into the main
- * prefix with no markers (SSAI) is indistinguishable from content and is
- * kept, apart from the host-scoped 量子 signature above; live and
- * DASH/MPD playlists are not filtered here.
+ * prefix with no markers and no discontinuity separation (SSAI) is
+ * indistinguishable from content and is kept; live and DASH/MPD
+ * playlists are not filtered here. Conversely, a genuinely short
+ * content chunk (recap/intermission) discontinuity-separated inside a
+ * long programme can be auto-removed as a break.
  */
 final class HlsAdFilter {
 
@@ -77,6 +91,18 @@ final class HlsAdFilter {
     static final double MAX_EXPLICIT_BREAK_SECONDS = 180.0;
     /** A prefix recurring in at least this many runs is content rotation. */
     private static final int MAX_PREFIX_RUNS = 8;
+    /** Auto-detection only applies to programmes at least this long. */
+    static final double MIN_PROGRAMME_SECONDS = 600.0;
+    /** Cap for an auto-detected discontinuity break. */
+    static final double MAX_AUTO_BREAK_SECONDS = 60.0;
+    /** A lone auto-detected break is only removed up to this length. */
+    static final double MAX_SINGLE_AUTO_BREAK_SECONDS = 35.0;
+    /** Neighbouring content run must be at least this long. */
+    private static final double MIN_NEIGHBOUR_SECONDS = 180.0;
+    /** ...and at least this many times the candidate break. */
+    private static final double MIN_NEIGHBOUR_RATIO = 6.0;
+    /** An auto-detected break has at most this many segments. */
+    private static final int MAX_AUTO_BREAK_SEGMENTS = 15;
 
     /** Hosts that only serve advertising; a segment from one is an ad. */
     private static final String[] AD_HOSTS = {
@@ -240,9 +266,14 @@ final class HlsAdFilter {
         double mainAvg = mainPrefix == null ? 0 : averageDuration(segments, mainPrefix);
 
         boolean liangzi = isLiangziHost(hostOf(playlistUrl)) || isLiangziHost(mainHost);
+        int autoCandidates = 0;
+        for (int i = 0; i < runs.size(); i++) {
+            if (isAutoBreakCandidate(runs.get(i), i, runs, total)) autoCandidates++;
+        }
         for (int i = 0; i < runs.size(); i++) {
             Run run = runs.get(i);
-            run.removed = isAdRun(run, i, runs, mainPrefix, mainHost, mainAvg, prefixRunCounts, liangzi);
+            run.removed = isAdRun(run, i, runs, mainPrefix, mainHost, mainAvg,
+                    prefixRunCounts, liangzi, total, autoCandidates);
         }
         applyRegionCap(runs);
         applyKeyMapAndIvGuards(runs, segments, header);
@@ -281,7 +312,8 @@ final class HlsAdFilter {
 
     private static boolean isAdRun(Run run, int index, List<Run> runs, String mainPrefix,
                                    String mainHost, double mainAvg,
-                                   Map<String, Integer> prefixRunCounts, boolean liangzi) {
+                                   Map<String, Integer> prefixRunCounts, boolean liangzi,
+                                   double total, int autoCandidates) {
         if (run.duration <= 0) return false;
         if (run.explicit()) return true; // region cap enforces the 180s limit
 
@@ -301,6 +333,12 @@ final class HlsAdFilter {
         if (liangzi && runs.size() > 1 && discontinuitySeparated
                 && run.duration <= MAX_AD_GROUP_SECONDS
                 && isLiangziAdDuration(run.first().duration)) {
+            return true;
+        }
+        // Auto-detected stitched break: short discontinuity-separated
+        // run amid much longer content, any host/prefix/durations.
+        if (isAutoBreakCandidate(run, index, runs, total)
+                && (run.duration <= MAX_SINGLE_AUTO_BREAK_SECONDS || autoCandidates >= 2)) {
             return true;
         }
         if (!prefixDiff || run.duration > MAX_AD_GROUP_SECONDS) return false;
@@ -323,6 +361,31 @@ final class HlsAdFilter {
         return Math.abs(duration - 6.433333) <= 0.01
                 || Math.abs(duration - 6.666667) <= 0.01
                 || (duration >= 15.0 && duration < 16.0);
+    }
+
+    /**
+     * A short run discontinuity-separated on every side it has, with
+     * much longer neighbouring content, inside a long programme: the
+     * shape of a stitched ad break regardless of host or durations.
+     * Head/tail breaks have only one neighbour, which must be longer
+     * still (a short head chunk is also how some content starts).
+     */
+    private static boolean isAutoBreakCandidate(Run run, int index, List<Run> runs, double total) {
+        if (runs.size() < 2 || total < MIN_PROGRAMME_SECONDS) return false;
+        if (run.duration <= 0 || run.duration > MAX_AUTO_BREAK_SECONDS) return false;
+        if (run.duration > total * 0.08) return false;
+        if (run.segments.size() > MAX_AUTO_BREAK_SEGMENTS) return false;
+        boolean head = index == 0;
+        boolean tail = index == runs.size() - 1;
+        boolean discontinuityBefore = run.first().discontinuityBefore;
+        boolean discontinuityAfter = !tail && runs.get(index + 1).first().discontinuityBefore;
+        if (!head && !discontinuityBefore) return false;
+        if (!tail && !discontinuityAfter) return false;
+        double neighbourFloor = Math.max(MIN_NEIGHBOUR_SECONDS, run.duration * MIN_NEIGHBOUR_RATIO);
+        if (head || tail) neighbourFloor = Math.max(neighbourFloor, run.duration * 10);
+        if (!head && runs.get(index - 1).duration < neighbourFloor) return false;
+        if (!tail && runs.get(index + 1).duration < neighbourFloor) return false;
+        return true;
     }
 
     /**

@@ -296,6 +296,78 @@ public class HlsAdFilterTest {
         assertEquals(playlist, HlsAdFilter.filter(playlist, LIANGZI_BASE));
     }
 
+    // Auto-detection: no host/signature needed, shape alone decides.
+    // Content parts are 300s, breaks are same host/prefix as content.
+
+    private static String autoBreakPlaylist(double... breakSeconds) {
+        StringBuilder body = new StringBuilder();
+        body.append(segments("https://cdn.example.com/video/seg-", 30, 10));
+        for (int i = 0; i < breakSeconds.length; i++) {
+            body.append("#EXT-X-DISCONTINUITY\n");
+            body.append("#EXTINF:").append(breakSeconds[i]).append(",\n");
+            body.append("https://cdn.example.com/video/break").append(i).append(".ts\n");
+            body.append("#EXT-X-DISCONTINUITY\n");
+            body.append(segments("https://cdn.example.com/video/part" + i + "-", 30, 10));
+        }
+        return playlist(body.toString());
+    }
+
+    @Test
+    public void autoRepeatedSmallDiscontinuityBreaksRemoved() {
+        String result = HlsAdFilter.filter(autoBreakPlaylist(25, 40), BASE);
+        assertFalse(result.contains("break0.ts"));
+        assertFalse(result.contains("break1.ts"));
+        assertTrue(result.contains("seg-0.ts"));
+        assertTrue(result.contains("part1-29.ts"));
+    }
+
+    @Test
+    public void autoSingleShortDiscontinuityBreakRemoved() {
+        String result = HlsAdFilter.filter(autoBreakPlaylist(20), BASE);
+        assertFalse(result.contains("break0.ts"));
+        assertTrue(result.contains("part0-0.ts"));
+    }
+
+    @Test
+    public void autoSingleLongerBreakKeptWithoutRepetition() {
+        // A lone 50s chunk may be a scene; repetition would remove it.
+        String playlist = autoBreakPlaylist(50);
+        assertEquals(playlist, HlsAdFilter.filter(playlist, BASE));
+    }
+
+    @Test
+    public void autoHeadBreakRemoved() {
+        String playlist = playlist(
+                "#EXTINF:15,\nhttps://cdn.example.com/video/break0.ts\n"
+                        + "#EXT-X-DISCONTINUITY\n"
+                        + segments("https://cdn.example.com/video/seg-", 90, 10));
+        String result = HlsAdFilter.filter(playlist, BASE);
+        assertFalse(result.contains("break0.ts"));
+        assertTrue(result.contains("seg-0.ts"));
+    }
+
+    @Test
+    public void autoBreakInShortProgrammeKept() {
+        String playlist = playlist(
+                segments("https://cdn.example.com/video/seg-", 20, 10)
+                        + "#EXT-X-DISCONTINUITY\n"
+                        + "#EXTINF:20,\nhttps://cdn.example.com/video/break0.ts\n"
+                        + "#EXT-X-DISCONTINUITY\n"
+                        + segments("https://cdn.example.com/video/part2-", 20, 10));
+        assertEquals(playlist, HlsAdFilter.filter(playlist, BASE));
+    }
+
+    @Test
+    public void autoBreakWithoutDiscontinuityKept() {
+        // Same prefix and no discontinuity: indistinguishable from content.
+        String playlist = playlist(
+                segments("https://cdn.example.com/video/seg-", 30, 10)
+                        + "#EXTINF:20,\nhttps://cdn.example.com/video/break0.ts\n"
+                        + segments("https://cdn.example.com/video/part2-", 30, 10));
+        // No discontinuity anywhere, so it is all one run: unchanged.
+        assertEquals(playlist, HlsAdFilter.filter(playlist, BASE));
+    }
+
     @Test
     public void masterPlaylistUnchanged() {
         String playlist = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\n"
