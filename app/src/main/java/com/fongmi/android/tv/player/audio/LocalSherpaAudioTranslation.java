@@ -146,6 +146,9 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         return thread;
     });
     private volatile String pendingPartialText;
+    /** Latest final waiting while one translates; older pending finals are superseded, never queued behind a slow backend. */
+    private final java.util.concurrent.atomic.AtomicReference<Runnable> pendingFinal = new java.util.concurrent.atomic.AtomicReference<>();
+    private final AtomicBoolean finalTranslationRunning = new AtomicBoolean();
     private volatile String lastRequestedPartialText = "";
     private volatile long lastPartialTranslateAtMs;
     private final AtomicInteger sessionState = new AtomicInteger(ACTIVE);
@@ -224,7 +227,10 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         if (nowMs - openedAtMs < 8_000) return text;
         if (pcmChunksFed == 0) return ResUtil.getString(R.string.local_speech_diag_no_pcm);
         if (lastPartialAtMs == 0) return ResUtil.getString(R.string.local_speech_diag_no_text);
-        if (nowMs - lastCaptionAtMs > 8_000) return ResUtil.getString(R.string.local_speech_diag_no_caption);
+        if (nowMs - lastCaptionAtMs > 8_000) {
+            String diagnostic = lastDiagnostic;
+            return diagnostic.isEmpty() ? ResUtil.getString(R.string.local_speech_diag_no_caption) : diagnostic;
+        }
         return text;
     }
 
@@ -587,17 +593,22 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
      * failed or backend off -- never the original); bilingual shows
      * the original on top and the translation below it.
      */
-    private static String displayText(@Nullable String translated, String source, String mode) {
+    private static String displayText(@Nullable String translated, String source, String mode, String targetLanguage) {
         if ("original".equals(mode)) return source;
-        String clean = translated == null ? "" : stripEchoedOriginal(translated, source);
+        // Same-language Chinese: the converted text IS the translation,
+        // even when conversion leaves it unchanged; stripping it as an
+        // echo blanked every Chinese sentence in translation-only mode.
+        String clean = translated == null ? "" : isChineseTarget(targetLanguage) && isChineseSource(source)
+                ? translated.strip() : stripEchoedOriginal(translated, source);
         if ("translated".equals(mode)) return clean;
         return clean.isEmpty() ? source : source + "\n" + clean;
     }
 
     /** Partial drafts show only the tail so a long segment cannot flood the overlay; finals are uncapped. */
-    private static String partialDisplayText(@Nullable String translated, String source, String mode) {
+    private static String partialDisplayText(@Nullable String translated, String source, String mode, String targetLanguage) {
         if ("original".equals(mode)) return tail(source, 120);
-        String clean = translated == null ? "" : stripEchoedOriginal(translated, source);
+        String clean = translated == null ? "" : isChineseTarget(targetLanguage) && isChineseSource(source)
+                ? translated.strip() : stripEchoedOriginal(translated, source);
         if ("translated".equals(mode)) return clean.isEmpty() ? "" : tail(clean, 120);
         return clean.isEmpty() ? tail(source, 120) : tail(source, 90) + "\n" + tail(clean, 90);
     }
@@ -652,7 +663,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
                     synchronized (captionPublishLock) {
                         if (isActive(gen) && sequence == segmentSequence.get()) {
                             lastCaptionAtMs = SystemClock.elapsedRealtime();
-                            captions.update(partialDisplayText(translated, text, config.mode()), positionUs,
+                            captions.update(partialDisplayText(translated, text, config.mode(), config.targetLanguage()), positionUs,
                                     SystemClock.elapsedRealtime(), AudioTranslationProtocol.Type.UPDATE);
                             if (firstTranslationAtNanos == C.TIME_UNSET) firstTranslationAtNanos = System.nanoTime();
                         }
@@ -696,13 +707,43 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     private static String joinSegments(String first, String second) {
         if (first.isEmpty()) return second;
         if (second.isEmpty()) return first;
-        return first + " " + second;
+        // CJK text has no word spaces; hard-joining with one corrupts
+        // Japanese/Chinese sentences and their translations.
+        boolean cjkBoundary = isCjkChar(first.codePointBefore(first.length()))
+                && isCjkChar(second.codePointAt(0));
+        return cjkBoundary ? first + second : first + " " + second;
     }
 
     private static boolean isFragment(String text) {
         String trimmed = text.strip();
         if (trimmed.length() >= FRAGMENT_MAX_CHARS) return false;
+        // Space-less CJK is always one "word" by whitespace splitting,
+        // so complete short Japanese/Chinese sentences were held as
+        // fragments; judge them by length instead.
+        if (!trimmed.contains(" ") && trimmed.codePoints().anyMatch(LocalSherpaAudioTranslation::isCjkChar)) {
+            return trimmed.codePointCount(0, trimmed.length()) < 8;
+        }
         return trimmed.split("\\s+").length < 4;
+    }
+
+    private static boolean isCjkChar(int codePoint) {
+        return codePoint >= 0x3400 && codePoint <= 0x4DBF
+                || codePoint >= 0x4E00 && codePoint <= 0x9FFF
+                || codePoint >= 0xF900 && codePoint <= 0xFAFF
+                || codePoint >= 0x3040 && codePoint <= 0x30FF
+                || codePoint >= 0xAC00 && codePoint <= 0xD7AF;
+    }
+
+    /**
+     * Mostly-Han text with no kana/hangul. Japanese sentences are
+     * kanji-heavy and used to pass the old Han-ratio test, skipping
+     * the backend entirely and showing untranslated Japanese (then
+     * blanked as an echo in translation-only mode).
+     */
+    private static boolean isChineseSource(String text) {
+        boolean kanaOrHangul = text.codePoints().anyMatch(cp ->
+                cp >= 0x3040 && cp <= 0x30FF || cp >= 0xAC00 && cp <= 0xD7AF);
+        return !kanaOrHangul && cjkRatio(text) >= CJK_SKIP_RATIO;
     }
 
     private void publishFinal(int gen, String source) {
@@ -752,7 +793,7 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
                     ? null
                     : translateSegment(config.backend(), source, config.targetLanguage(), TRANSLATE_TIMEOUT_MS);
             if (!isActive(gen) || epoch != resetEpoch.get()) return;
-            String display = displayText(translated, source, config.mode());
+            String display = displayText(translated, source, config.mode(), config.targetLanguage());
             synchronized (captionPublishLock) {
                 if (epoch != resetEpoch.get()) return;
                 lastCaptionAtMs = SystemClock.elapsedRealtime();
@@ -765,14 +806,50 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
                 Log.i(TAG, logPrefix() + " stage=first_caption");
             }
         };
-        if (!async) {
-            task.run();
+        if (!async || collectTranscript) {
+            if (!async) {
+                task.run();
+                return;
+            }
+            try {
+                translationExecutor.execute(task);
+            } catch (RejectedExecutionException e) {
+                Log.i(TAG, logPrefix() + " stage=final_dropped reason=executor_shutdown");
+            }
             return;
         }
+        // Single worker, latest pending only: a slow backend must not
+        // make every queued sentence run a full HTTP call in turn
+        // (captions minutes behind, then stale-dropped). The newest
+        // sentence replaces any still-waiting one.
+        pendingFinal.set(task);
+        if (!finalTranslationRunning.compareAndSet(false, true)) return;
         try {
-            translationExecutor.execute(task);
+            translationExecutor.execute(() -> {
+                try {
+                    Runnable next;
+                    while ((next = pendingFinal.getAndSet(null)) != null) next.run();
+                } finally {
+                    finalTranslationRunning.set(false);
+                    Runnable next = pendingFinal.get();
+                    if (next != null && finalTranslationRunning.compareAndSet(false, true)) {
+                        try {
+                            translationExecutor.execute(() -> {
+                                try {
+                                    Runnable queued;
+                                    while ((queued = pendingFinal.getAndSet(null)) != null) queued.run();
+                                } finally {
+                                    finalTranslationRunning.set(false);
+                                }
+                            });
+                        } catch (RejectedExecutionException e) {
+                            finalTranslationRunning.set(false);
+                        }
+                    }
+                }
+            });
         } catch (RejectedExecutionException e) {
-            // Session is closing; the caption would have nowhere to go.
+            finalTranslationRunning.set(false);
             Log.i(TAG, logPrefix() + " stage=final_dropped reason=executor_shutdown");
         }
     }
@@ -786,14 +863,23 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         // even Chinese-to-Chinese.
         boolean explicitBackend = AudioTranslationSetting.BACKEND_LLM.equals(backend)
                 || AudioTranslationSetting.BACKEND_MTRAN.equals(backend);
-        if (!explicitBackend && isChineseTarget(targetLanguage) && cjkRatio(source) >= CJK_SKIP_RATIO) return convertForTarget(source, targetLanguage);
+        if (!explicitBackend && isChineseTarget(targetLanguage) && isChineseSource(source)) {
+            lastDiagnostic = "";
+            return convertForTarget(source, targetLanguage);
+        }
         try {
             String translated = FreeTextTranslation.translate(backend, source, targetLanguage, timeoutMs);
-            if (translated != null && !translated.isBlank()) return convertForTarget(translated.strip(), targetLanguage);
+            if (translated != null && !translated.isBlank()) {
+                lastDiagnostic = "";
+                return convertForTarget(translated.strip(), targetLanguage);
+            }
             Log.w(TAG, logPrefix() + " stage=translate_empty");
+            lastDiagnostic = "即時翻譯失敗（" + backend + "：空譯文）";
             notifyBackendFailure();
         } catch (IOException | RuntimeException e) {
             Log.w(TAG, logPrefix() + " stage=translate_failed backend=" + backend + " failure=" + e.getClass().getSimpleName());
+            String detail = e.getMessage();
+            lastDiagnostic = "即時翻譯失敗（" + backend + "：" + (detail == null || detail.isBlank() ? e.getClass().getSimpleName() : detail) + "）";
             // Never fail silently back to the original: tell the user
             // once per session that the selected backend (e.g. the
             // large model) is not answering, so they can check its

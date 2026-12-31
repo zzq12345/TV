@@ -136,7 +136,9 @@ public final class FreeTextTranslation {
                             budget -> translateWithDoubaoFree(text, target, budget),
                             text, target, timeoutMs, llmUrl, llmKey, llmModel)
                     : translateWithDoubaoFree(text, target, timeoutMs);
-            case AudioTranslationSetting.BACKEND_GOOGLE -> translateWith(Service.GOOGLE_GTX, text, target, timeoutMs);
+            case AudioTranslationSetting.BACKEND_GOOGLE -> allowFallback
+                    ? translateWithGoogleFallback(text, target, timeoutMs, llmUrl, llmKey, llmModel)
+                    : translateWith(Service.GOOGLE_GTX, text, target, timeoutMs);
             case AudioTranslationSetting.BACKEND_MYMEMORY -> translateWith(Service.MYMEMORY, text, target, timeoutMs);
             case AudioTranslationSetting.BACKEND_LLM -> translateWithLlm(text, target, Math.max(timeoutMs, 15_000), llmUrl, llmKey, llmModel);
             case AudioTranslationSetting.BACKEND_MTRAN -> translateWithMtran(text, target, Math.max(timeoutMs, 10_000), mtranUrl, mtranToken);
@@ -221,6 +223,51 @@ public final class FreeTextTranslation {
             try {
                 return translateWithLlm(text, target, Math.max(remainingMs, Math.min(15_000, budgetMs)),
                         llmUrl, llmKey, llmModel);
+            } catch (IOException | RuntimeException e) {
+                failures.append("; custom large model failed: ").append(messageOf(e));
+            }
+        }
+        throw new IOException(failures.toString());
+    }
+
+    /**
+     * Playback chain for the Google free backend: Google first, then
+     * Doubao free, then the custom large model. Google's unofficial
+     * endpoint rate-limits (HTTP 429) under live-caption request
+     * rates; without this chain every sentence blanked until the
+     * limit lifted.
+     */
+    private static String translateWithGoogleFallback(String text, String target, long timeoutMs,
+                                                      String llmUrl, String llmKey, String llmModel) throws IOException {
+        long budgetMs = Math.max(1, timeoutMs);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
+        StringBuilder failures = new StringBuilder();
+        try {
+            String translated = translateWith(Service.GOOGLE_GTX, text, target, Math.max(500, budgetMs * 2 / 3));
+            if (translated != null && !translated.isBlank()) return translated;
+            failures.append("Google free returned empty translation");
+        } catch (IOException | RuntimeException e) {
+            failures.append("Google free failed: ").append(messageOf(e));
+        }
+        long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+        if (remainingMs > 0) {
+            try {
+                String translated = translateWithDoubaoFree(text, target, remainingMs);
+                if (translated != null && !translated.isBlank()) return translated;
+                failures.append("; Doubao free returned empty translation");
+            } catch (IOException | RuntimeException e) {
+                failures.append("; Doubao free failed: ").append(messageOf(e));
+            }
+        } else {
+            failures.append("; Doubao free skipped: no time left");
+        }
+        boolean llmConfigured = llmUrl != null && !llmUrl.isBlank() && llmModel != null && !llmModel.isBlank();
+        if (llmConfigured) {
+            remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            try {
+                String translated = translateWithLlm(text, target, Math.max(remainingMs, Math.min(15_000, budgetMs)), llmUrl, llmKey, llmModel);
+                if (translated != null && !translated.isBlank()) return translated;
+                failures.append("; custom large model returned empty translation");
             } catch (IOException | RuntimeException e) {
                 failures.append("; custom large model failed: ").append(messageOf(e));
             }

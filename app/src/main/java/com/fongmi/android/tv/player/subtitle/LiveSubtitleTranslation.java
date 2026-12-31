@@ -32,6 +32,7 @@ public final class LiveSubtitleTranslation {
     private final SubtitleTranslationServices.Resolver service;
     @Nullable private Session session;
     @Nullable private Request pending;
+    @Nullable private Cue queuedCue;
 
     public record Cue(String text, String previous) {
 
@@ -124,6 +125,7 @@ public final class LiveSubtitleTranslation {
     }
 
     private void clearCue(@Nullable Session previous) {
+        queuedCue = null;
         cancelPending(false);
         if (previous != null) previous.output.accept("");
     }
@@ -169,6 +171,15 @@ public final class LiveSubtitleTranslation {
         String text = cue.text();
         String cached = text.isEmpty() ? "" : current.cache.get(cue);
         if (reusePrefetch(current, cue, cached)) return;
+        if (pending != null && pending.upcoming == null) {
+            // A translation is already in flight: cancelling it for
+            // every new cue meant continuous speech never finished
+            // one. Keep only the latest cue queued; the in-flight
+            // result still publishes, then the queued cue runs.
+            queuedCue = cue;
+            if (cached != null) current.output.accept(cached);
+            return;
+        }
         cancelPending(false);
         if (cached != null) {
             current.output.accept(cached);
@@ -212,13 +223,21 @@ public final class LiveSubtitleTranslation {
             request.recordPrefetchFailure(current);
             return;
         }
+        if (translated == null || translated.isBlank()) {
+            // Blank is a failure, not a caption: keep the source cue
+            // visible and move on to the queued cue.
+            drainQueued(current);
+            return;
+        }
         current.cache.put(request.cue, translated);
         if (request.upcoming != null) {
             prefetch(request.upcoming);
             return;
         }
-        if (request.cue.equals(current.readCue())) current.output.accept(translated);
-        else current.cue = EMPTY_CUE;
+        // Publish even if a newer cue already arrived; the queued
+        // cue's translation replaces it when ready.
+        current.output.accept(translated);
+        drainQueued(current);
     }
 
     private void fail(Session current, Request request, Exception error) {
@@ -237,7 +256,15 @@ public final class LiveSubtitleTranslation {
         }
         finishPending();
         if (unavailable && request.cue.equals(cue)) stopOnFailure(error);
-        else if (cue != null && !request.cue.equals(cue)) current.cue = EMPTY_CUE;
+        else drainQueued(current);
+    }
+
+    private void drainQueued(Session current) {
+        Cue queued = queuedCue;
+        queuedCue = null;
+        if (queued == null || session != current) return;
+        current.cue = EMPTY_CUE;
+        request(current, queued);
     }
 
     private void stopOnFailure(Exception error) {
