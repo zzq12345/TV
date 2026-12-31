@@ -89,7 +89,7 @@
     <string name="local_speech_backend">翻譯後端 · %1$s</string>
     <string name="local_speech_backend_free">免費後端</string>
     <string name="local_speech_backend_off">關閉（僅顯示辨識原文）</string>
-    <string name="local_speech_backend_description">預設提供幾項免費翻譯後端（有道、Bing、DeepL、騰訊、Google、MyMemory），為非官方免費介面、免金鑰，可能限流或失效，失效時字幕退回辨識原文；MTranServer 與大模型需要自己部署/填 API。關閉後僅顯示辨識原文。本地離線在本機翻譯，模型首次下載後離線可用（選中後顯示說明）。</string>
+    <string name="local_speech_backend_description">預設提供幾項免費翻譯後端（有道、Bing、DeepL、騰訊、豆包免費（火山通道）、Google、MyMemory），為非官方免費介面、免金鑰，可能限流或失效，失效時字幕退回辨識原文；MTranServer 與大模型需要自己部署/填 API。關閉後僅顯示辨識原文。本地離線在本機翻譯，模型首次下載後離線可用（選中後顯示說明）。</string>
     <string name="local_speech_choose_display">選擇字幕顯示</string>
     <string name="local_speech_display_mode">字幕顯示 · %1$s</string>
     <string name="local_speech_display_bilingual">雙語</string>
@@ -127,6 +127,7 @@
     <string name="local_speech_backend_bing">Bing 翻譯</string>
     <string name="local_speech_backend_deepl">DeepL 翻譯</string>
     <string name="local_speech_backend_tencent">騰訊翻譯</string>
+    <string name="local_speech_backend_doubao_free">豆包免費（火山）</string>
     <string name="local_speech_test">一鍵檢測目前翻譯配置與延時</string>
     <string name="local_speech_test_running">檢測中…</string>
     <string name="local_speech_test_ok">%1$s 正常 · %2$d ms · %3$s</string>

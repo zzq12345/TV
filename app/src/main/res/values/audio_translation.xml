@@ -90,7 +90,7 @@
     <string name="local_speech_backend">Translation backend · %1$s</string>
     <string name="local_speech_backend_free">Free backend</string>
     <string name="local_speech_backend_off">Off (show recognized original only)</string>
-    <string name="local_speech_backend_description">Youdao, Bing, DeepL, Tencent, Google and MyMemory are unofficial free endpoints with no key; they may rate-limit or stop working, and subtitles then fall back to the recognized original. MTranServer and the large-model backend use your own server/API. Off shows only the recognized original text. Local offline translates on this device after a one-time model download (details appear when it is selected).</string>
+    <string name="local_speech_backend_description">Youdao, Bing, DeepL, Tencent, Doubao (Volcengine channel), Google and MyMemory are unofficial free endpoints with no key; they may rate-limit or stop working, and subtitles then fall back to the recognized original. MTranServer and the large-model backend use your own server/API. Off shows only the recognized original text. Local offline translates on this device after a one-time model download (details appear when it is selected).</string>
     <string name="local_speech_choose_display">Choose subtitle display</string>
     <string name="local_speech_display_mode">Subtitle display · %1$s</string>
     <string name="local_speech_display_bilingual">Bilingual</string>
@@ -128,6 +128,7 @@
     <string name="local_speech_backend_bing">Bing Translate (free)</string>
     <string name="local_speech_backend_deepl">DeepL Translate (free)</string>
     <string name="local_speech_backend_tencent">Tencent Translate (free)</string>
+    <string name="local_speech_backend_doubao_free">Doubao free (Volcengine)</string>
     <string name="local_speech_test">Test current translation config and latency</string>
     <string name="local_speech_test_running">Testing…</string>
     <string name="local_speech_test_ok">%1$s OK · %2$d ms · %3$s</string>

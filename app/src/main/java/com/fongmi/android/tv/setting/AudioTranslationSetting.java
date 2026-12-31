@@ -44,11 +44,13 @@ public final class AudioTranslationSetting {
     public static final String BACKEND_BING = "bing";
     public static final String BACKEND_DEEPL = "deepl";
     public static final String BACKEND_TENCENT = "tencent";
+    /** Doubao free via its built-in Volcengine channel; no login/key. */
+    public static final String BACKEND_DOUBAO_FREE = "doubao_free";
     public static final String BACKEND_GOOGLE = "google";
     public static final String BACKEND_MYMEMORY = "mymemory";
     public static final String BACKEND_LLM = "llm";
     public static final String BACKEND_MTRAN = "mtran";
-    public static final List<String> TRANSLATION_BACKENDS = List.of(BACKEND_OFF, BACKEND_LOCAL_OFFLINE, BACKEND_YOUDAO, BACKEND_BING, BACKEND_DEEPL, BACKEND_TENCENT, BACKEND_GOOGLE, BACKEND_MYMEMORY, BACKEND_MTRAN, BACKEND_LLM);
+    public static final List<String> TRANSLATION_BACKENDS = List.of(BACKEND_OFF, BACKEND_LOCAL_OFFLINE, BACKEND_YOUDAO, BACKEND_BING, BACKEND_DEEPL, BACKEND_TENCENT, BACKEND_DOUBAO_FREE, BACKEND_GOOGLE, BACKEND_MYMEMORY, BACKEND_MTRAN, BACKEND_LLM);
     public static final String DISPLAY_BILINGUAL = "bilingual";
     public static final String DISPLAY_TRANSLATED = "translated";
     public static final String DISPLAY_ORIGINAL = "original";

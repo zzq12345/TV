@@ -446,6 +446,7 @@ public final class LocalSpeechTranslationSettings {
             case AudioTranslationSetting.BACKEND_BING -> R.string.local_speech_backend_bing;
             case AudioTranslationSetting.BACKEND_DEEPL -> R.string.local_speech_backend_deepl;
             case AudioTranslationSetting.BACKEND_TENCENT -> R.string.local_speech_backend_tencent;
+            case AudioTranslationSetting.BACKEND_DOUBAO_FREE -> R.string.local_speech_backend_doubao_free;
             case AudioTranslationSetting.BACKEND_MYMEMORY -> R.string.local_speech_backend_mymemory;
             case AudioTranslationSetting.BACKEND_LLM -> R.string.local_speech_backend_llm;
             case AudioTranslationSetting.BACKEND_MTRAN -> R.string.local_speech_backend_mtran;

@@ -93,7 +93,8 @@ public final class FreeTextTranslation {
      * explicit LLM/MTranServer connection details, so the settings
      * page can test unsaved draft values.
      *
-     * <p>Youdao/Bing/DeepL/Tencent/Google/MyMemory are unofficial
+     * <p>Youdao/Bing/DeepL/Tencent/Doubao (Volcengine channel)/
+     * Google/MyMemory are unofficial
      * free web endpoints: no key, but they may rate-limit, challenge
      * or stop working at any time. Every failure throws and the
      * caller falls back to the recognized original text.
@@ -105,11 +106,12 @@ public final class FreeTextTranslation {
     }
 
     /**
-     * {@code allowFallback} only affects the local offline backend:
-     * playback falls back local → Google free → custom large model
-     * (when configured), while the settings probe passes false so the
-     * test proves the local model itself and reports a
-     * not-downloaded model as the failure it is.
+     * {@code allowFallback} affects the local offline, Tencent and
+     * Doubao-free backends: playback falls back primary → Google
+     * free → custom large model (when configured), while the
+     * settings probe passes false so the test proves the selected
+     * backend itself (and reports a not-downloaded local model as
+     * the failure it is) instead of passing on Google's answer.
      */
     private static String translate(String backend, String text, String target, long timeoutMs,
                                     String llmUrl, String llmKey, String llmModel,
@@ -124,7 +126,16 @@ public final class FreeTextTranslation {
             case AudioTranslationSetting.BACKEND_YOUDAO -> translateWithYoudao(text, target, timeoutMs);
             case AudioTranslationSetting.BACKEND_BING -> translateWithBing(text, target, timeoutMs);
             case AudioTranslationSetting.BACKEND_DEEPL -> translateWithDeepl(text, target, timeoutMs);
-            case AudioTranslationSetting.BACKEND_TENCENT -> translateWithTencent(text, target, timeoutMs);
+            case AudioTranslationSetting.BACKEND_TENCENT -> allowFallback
+                    ? translateWithFreeFallback("Tencent free",
+                            budget -> translateWithTencent(text, target, budget),
+                            text, target, timeoutMs, llmUrl, llmKey, llmModel)
+                    : translateWithTencent(text, target, timeoutMs);
+            case AudioTranslationSetting.BACKEND_DOUBAO_FREE -> allowFallback
+                    ? translateWithFreeFallback("Doubao free (Volcengine)",
+                            budget -> translateWithDoubaoFree(text, target, budget),
+                            text, target, timeoutMs, llmUrl, llmKey, llmModel)
+                    : translateWithDoubaoFree(text, target, timeoutMs);
             case AudioTranslationSetting.BACKEND_GOOGLE -> translateWith(Service.GOOGLE_GTX, text, target, timeoutMs);
             case AudioTranslationSetting.BACKEND_MYMEMORY -> translateWith(Service.MYMEMORY, text, target, timeoutMs);
             case AudioTranslationSetting.BACKEND_LLM -> translateWithLlm(text, target, Math.max(timeoutMs, 15_000), llmUrl, llmKey, llmModel);
@@ -191,6 +202,58 @@ public final class FreeTextTranslation {
             failures.append("local offline returned empty translation");
         } catch (IOException | RuntimeException e) {
             failures.append("local offline failed: ").append(messageOf(e));
+        }
+        long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+        if (remainingMs > 0) {
+            try {
+                String translated = translateWith(Service.GOOGLE_GTX, text, target, remainingMs);
+                if (!translated.isBlank()) return translated;
+                failures.append("; Google free returned empty translation");
+            } catch (IOException | RuntimeException e) {
+                failures.append("; Google free failed: ").append(messageOf(e));
+            }
+        } else {
+            failures.append("; Google free skipped: no time left");
+        }
+        boolean llmConfigured = llmUrl != null && !llmUrl.isBlank() && llmModel != null && !llmModel.isBlank();
+        if (llmConfigured) {
+            remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+            try {
+                return translateWithLlm(text, target, Math.max(remainingMs, Math.min(15_000, budgetMs)),
+                        llmUrl, llmKey, llmModel);
+            } catch (IOException | RuntimeException e) {
+                failures.append("; custom large model failed: ").append(messageOf(e));
+            }
+        }
+        throw new IOException(failures.toString());
+    }
+
+    /** One primary free-backend attempt within a time budget. */
+    private interface PrimaryAttempt {
+        String run(long timeoutMs) throws IOException;
+    }
+
+    /**
+     * Playback chain for the Tencent / Doubao-free backends: the
+     * selected free endpoint first (at most two thirds of the
+     * budget, so a hanging endpoint still leaves time), then Google
+     * free, then the custom large model when one is configured.
+     * Every step's failure is named in the final error. The
+     * settings probe bypasses this chain and tests the selected
+     * endpoint alone.
+     */
+    private static String translateWithFreeFallback(String name, PrimaryAttempt primary,
+                                                    String text, String target, long timeoutMs,
+                                                    String llmUrl, String llmKey, String llmModel) throws IOException {
+        long budgetMs = Math.max(1, timeoutMs);
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs);
+        StringBuilder failures = new StringBuilder();
+        try {
+            String translated = primary.run(Math.max(500, budgetMs * 2 / 3));
+            if (translated != null && !translated.isBlank()) return translated;
+            failures.append(name).append(" returned empty translation");
+        } catch (IOException | RuntimeException e) {
+            failures.append(name).append(" failed: ").append(messageOf(e));
         }
         long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
         if (remainingMs > 0) {
@@ -381,11 +444,54 @@ public final class FreeTextTranslation {
         Request request = new Request.Builder().url("https://transmart.qq.com/api/imt")
                 .header("User-Agent", USER_AGENT)
                 .header("Referer", "https://transmart.qq.com/")
+                .header("Origin", "https://transmart.qq.com")
                 .post(RequestBody.create(body.toString(), MediaType.get("application/json")))
                 .build();
         JsonElement root = executeJson(request, timeoutMs, "Tencent");
+        // TranSmart reports endpoint errors in header.ret_code even
+        // on HTTP 200; surface that instead of an empty translation.
+        if (root.isJsonObject() && root.getAsJsonObject().has("header")
+                && root.getAsJsonObject().get("header").isJsonObject()) {
+            JsonObject responseHeader = root.getAsJsonObject().getAsJsonObject("header");
+            String retCode = responseHeader.has("ret_code") && responseHeader.get("ret_code").isJsonPrimitive()
+                    ? responseHeader.get("ret_code").getAsString() : "";
+            if (!retCode.isBlank() && !"succ".equals(retCode) && !"success".equals(retCode) && !"0".equals(retCode)) {
+                String retMsg = responseHeader.has("ret_msg") && responseHeader.get("ret_msg").isJsonPrimitive()
+                        ? responseHeader.get("ret_msg").getAsString() : "";
+                throw new IOException("Tencent TranSmart error " + retCode
+                        + (retMsg.isBlank() ? "" : ": " + retMsg));
+            }
+        }
         String translated = firstString(root, "auto_translation", "translation", "translatedText");
         if (translated == null || translated.isBlank()) throw new IOException("Tencent returned empty translation");
+        return translated.strip();
+    }
+
+    /**
+     * Doubao free through its built-in Volcengine channel: the
+     * browser-extension endpoint needs no login, cookie or key.
+     * Request {@code {source_language, target_language, text}};
+     * the translation comes back in a {@code translation} field
+     * (possibly nested under {@code data}). Unofficial endpoint:
+     * it may rate-limit or stop working, and playback then falls
+     * back to Google free / the custom large model.
+     */
+    private static String translateWithDoubaoFree(String text, String target, long timeoutMs) throws IOException {
+        JsonObject body = new JsonObject();
+        body.addProperty("source_language", "auto");
+        body.addProperty("target_language", targetCode(AudioTranslationSetting.BACKEND_DOUBAO_FREE, target));
+        body.addProperty("text", text);
+        Request request = new Request.Builder().url("https://translate.volcengine.com/crx/translate/v1/")
+                .header("User-Agent", USER_AGENT)
+                .header("Referer", "https://translate.volcengine.com/")
+                .header("Origin", "https://translate.volcengine.com")
+                .post(RequestBody.create(body.toString(), MediaType.get("application/json")))
+                .build();
+        JsonElement root = executeJson(request, timeoutMs, "Doubao free (Volcengine)");
+        String translated = firstString(root, "translation", "translatedText", "translated_text", "result");
+        if (translated == null || translated.isBlank()) {
+            throw new IOException("Doubao free (Volcengine) returned empty translation");
+        }
         return translated.strip();
     }
 
