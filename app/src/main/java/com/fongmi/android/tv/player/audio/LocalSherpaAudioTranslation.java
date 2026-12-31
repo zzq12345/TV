@@ -90,11 +90,15 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
     // stale -- drop it before translating so the queue recovers to
     // fresh speech instead of publishing ever-older captions.
     /** Partial translation is throttled and single-flight. */
-    private static final long PARTIAL_TRANSLATE_MIN_INTERVAL_MS = 350;
+    private static final long PARTIAL_TRANSLATE_MIN_INTERVAL_MS = 800;
     private static final long PARTIAL_TRANSLATE_TIMEOUT_MS = 2_000;
-    private static final int PARTIAL_TRANSLATE_MIN_CHARS = 6;
+    private static final int PARTIAL_TRANSLATE_MIN_CHARS = 24;
+    // CJK partials: recognizer pieces of a few characters translated to one or two
+    // Chinese characters at a time (owner, 1 Jan). Collect a full clause first.
+    private static final int CJK_PARTIAL_TRANSLATE_MIN_CHARS = 16;
+    private static final long CJK_PARTIAL_TRANSLATE_MIN_INTERVAL_MS = 1_200;
     /** Endpoint fragments shorter than this are held and merged into the next segment instead of published alone. */
-    private static final int FRAGMENT_MAX_CHARS = 16;
+    private static final int FRAGMENT_MAX_CHARS = 40;
     private static final long FRAGMENT_HOLD_MS = 1_500;
     private static final double CJK_SKIP_RATIO = 0.5;
     // Shown as the subtitle while the model loads so the default
@@ -636,10 +640,13 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
 
     /** Worker thread only. Keeps only the latest partial while one is in flight. */
     private void maybeRequestPartialTranslation(int gen, String text, TranslationConfig config, long nowMs) {
-        if (text.codePointCount(0, text.length()) < PARTIAL_TRANSLATE_MIN_CHARS) return;
+        boolean cjk = isCjkText(text);
+        int minChars = cjk && !endsSentence(text) ? CJK_PARTIAL_TRANSLATE_MIN_CHARS : PARTIAL_TRANSLATE_MIN_CHARS;
+        if (text.codePointCount(0, text.length()) < minChars) return;
         pendingPartialText = text;
         if (partialTranslationInFlight.get()) return;
-        long waitMs = PARTIAL_TRANSLATE_MIN_INTERVAL_MS - (nowMs - lastPartialTranslateAtMs);
+        long intervalMs = cjk ? CJK_PARTIAL_TRANSLATE_MIN_INTERVAL_MS : PARTIAL_TRANSLATE_MIN_INTERVAL_MS;
+        long waitMs = intervalMs - (nowMs - lastPartialTranslateAtMs);
         if (waitMs > 0) {
             // Do not rely on a later partial arriving to retry: if
             // speech pauses here, this pending text is the sentence.
@@ -721,9 +728,25 @@ final class LocalSherpaAudioTranslation implements RealtimeAudioSession {
         // so complete short Japanese/Chinese sentences were held as
         // fragments; judge them by length instead.
         if (!trimmed.contains(" ") && trimmed.codePoints().anyMatch(LocalSherpaAudioTranslation::isCjkChar)) {
-            return trimmed.codePointCount(0, trimmed.length()) < 8;
+            // Accumulate until the sentence ends or 16 characters collect; the
+            // 1.5 s silence hold still flushes a short final sentence.
+            return !endsSentence(trimmed)
+                    && trimmed.codePointCount(0, trimmed.length()) < 16;
         }
-        return trimmed.split("\\s+").length < 4;
+        // Spaced languages accumulate too: sentence end, 40 chars or 8 words.
+        if (endsSentence(trimmed) || trimmed.length() >= FRAGMENT_MAX_CHARS) return false;
+        return trimmed.split("\\s+").length < 8;
+    }
+
+    private static boolean endsSentence(String text) {
+        String t = text.strip();
+        while (!t.isEmpty() && "」』）)\"".indexOf(t.charAt(t.length() - 1)) >= 0) t = t.substring(0, t.length() - 1);
+        if (t.isEmpty()) return false;
+        return "。！？!?…".indexOf(t.charAt(t.length() - 1)) >= 0;
+    }
+
+    private static boolean isCjkText(String text) {
+        return !text.contains(" ") && text.codePoints().anyMatch(LocalSherpaAudioTranslation::isCjkChar);
     }
 
     private static boolean isCjkChar(int codePoint) {
