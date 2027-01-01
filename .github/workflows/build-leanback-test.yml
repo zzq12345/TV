@@ -16,12 +16,12 @@ jobs:
       KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
       SHERPA_ONNX_VERSION: "1.13.2"
       SHERPA_ONNX_ENABLED: "true"
-      SHERPA_ONNX_ABIS: "armeabi-v7a,arm64-v8a"
+      SHERPA_ONNX_ABIS: "arm64-v8a"
     steps:
       # Always build the test branch (custom source),
       # regardless of which branch you pick in the "Run workflow" dropdown.
       - name: Checkout test (custom source)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v4
         with:
           ref: test
           fetch-depth: 1
@@ -43,19 +43,26 @@ jobs:
 
       - name: Check signing secrets
         run: |
+          set -euo pipefail
           if [ -z "$KEYSTORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "::warning::Signing secrets are empty - APK will use debug / fallback signing if configured."
-          else
-            echo "Signing secrets present (values hidden)."
+            echo "::error::Signing secrets are empty. Set KEYSTORE_PASSWORD, KEY_ALIAS, KEY_PASSWORD in repo secrets."
+            exit 1
           fi
+          echo "Signing secrets present (values hidden)."
 
       - name: Check keystore file
         run: |
-          ls -la app/*.jks app/*.keystore 2>/dev/null || echo "No keystore in app/ (check signing config path)"
+          set -euo pipefail
+          if [ ! -f app/FongMi.jks ]; then
+            echo "::error::app/FongMi.jks not found."
+            ls -la app/ || true
+            exit 1
+          fi
+          ls -lh app/FongMi.jks
           grep -n "storeFile\|signingConfigs" -A 6 app/build.gradle || true
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
@@ -68,7 +75,8 @@ jobs:
 
       - name: Install Android SDK packages
         run: |
-          sdkmanager --licenses <<< "y" || true
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools" "cmake;3.22.1" "ndk;28.2.13676358"
 
       - name: Show Java / SDK versions
@@ -92,45 +100,76 @@ jobs:
             echo "sherpa-onnx disabled"
             exit 0
           fi
-          mkdir -p app/src/main/jniLibs
-          for ABI in $(echo "${SHERPA_ONNX_ABIS}" | tr ',' ' '); do
-            mkdir -p "app/src/main/jniLibs/${ABI}"
-          done
+          JNI_DIR="${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a"
+          mkdir -p "$JNI_DIR"
+
           BASE="https://github.com/k2-fsa/sherpa-onnx/releases/download/v${SHERPA_ONNX_VERSION}"
+          API="https://api.github.com/repos/k2-fsa/sherpa-onnx/releases/tags/v${SHERPA_ONNX_VERSION}"
           WORK="${RUNNER_TEMP}/sherpa-onnx"
-          mkdir -p "${WORK}"
-          cd "${WORK}"
-          echo "Downloading sherpa-onnx android archive..."
-          # Try common release asset names; adjust if upstream renames.
-          ASSETS=(
-            "sherpa-onnx-v${SHERPA_ONNX_VERSION}-android.tar.bz2"
-            "sherpa-onnx-v${SHERPA_ONNX_VERSION}-android-arm64-v8a.tar.bz2"
-            "sherpa-onnx-android.tar.bz2"
-          )
-          DOWNLOADED=""
-          for A in "${ASSETS[@]}"; do
-            echo "Trying ${BASE}/${A}"
-            if curl -fL --retry 3 -o "${A}" "${BASE}/${A}"; then
-              DOWNLOADED="${A}"
-              break
-            fi
-          done
-          if [ -z "${DOWNLOADED}" ]; then
-            echo "::warning::Could not download sherpa-onnx prebuilt archive. Build will continue; ensure native libs are committed or prepare script exists."
-            exit 0
+          rm -rf "$WORK"
+          mkdir -p "$WORK"
+          cd "$WORK"
+
+          URLS=""
+          JSON=$(curl -fsSL -H "Accept: application/vnd.github+json" "$API" || true)
+          if [ -n "$JSON" ]; then
+            URLS=$(echo "$JSON" | grep -o '"browser_download_url": *"[^"]*"' | cut -d'"' -f4 | grep -E 'android.*\.(tar\.bz2|tar\.gz|tgz|zip)$' || true)
           fi
-          tar -xvf "${DOWNLOADED}"
-          echo "Extracted files:"
-          find . -type f -name '*.so' | head -n 100
-          # Copy .so files into jniLibs/<abi>/ when path contains abi name.
-          for ABI in $(echo "${SHERPA_ONNX_ABIS}" | tr ',' ' '); do
-            find . -type f -path "*${ABI}*" -name '*.so' -exec cp -v {} "${GITHUB_WORKSPACE}/app/src/main/jniLibs/${ABI}/" \; || true
-          done
+
+          PICK=""
+          # Prefer an arm64-specific asset
+          while IFS= read -r U; do
+            [ -z "$U" ] && continue
+            case "$U" in
+              *arm64*|*aarch64*) PICK="$U"; break ;;
+            esac
+          done <<< "$URLS"
+          # Else take the first android asset
+          if [ -z "$PICK" ] && [ -n "$URLS" ]; then
+            PICK=$(echo "$URLS" | head -n 1)
+          fi
+          # Fallback to known names
+          if [ -z "$PICK" ]; then
+            for A in "sherpa-onnx-v${SHERPA_ONNX_VERSION}-android-arm64-v8a.tar.bz2" \
+                     "sherpa-onnx-v${SHERPA_ONNX_VERSION}-android.tar.bz2" \
+                     "sherpa-onnx-android.tar.bz2"; do
+              if curl -fL --retry 3 --retry-delay 2 -o "$A" "${BASE}/${A}"; then
+                PICK="${BASE}/${A}"
+                break
+              fi
+            done
+          fi
+          if [ -z "$PICK" ]; then
+            echo "::error::Could not find sherpa-onnx android release asset for v${SHERPA_ONNX_VERSION}"
+            exit 1
+          fi
+          echo "Selected asset: $PICK"
+          FNAME=$(basename "$PICK")
+          if [ ! -f "$FNAME" ]; then
+            curl -fL --retry 3 --retry-delay 2 -o "$FNAME" "$PICK"
+          fi
+          case "$FNAME" in
+            *.zip) unzip -o "$FNAME" ;;
+            *) tar -xvf "$FNAME" ;;
+          esac
+
+          echo "Extracted .so files:"
+          find . -type f -name '*.so' | head -n 100 || true
+
+          find . -type f -path '*arm64-v8a*' -name '*.so' -exec cp -v {} "$JNI_DIR/" \; || true
+
           echo "jniLibs after prepare:"
           find "${GITHUB_WORKSPACE}/app/src/main/jniLibs" -type f | sort || true
 
+          SO_COUNT=$(find "${GITHUB_WORKSPACE}/app/src/main/jniLibs" -name '*.so' | wc -l)
+          if [ "$SO_COUNT" -eq 0 ]; then
+            echo "::error::No .so files in jniLibs after prepare"
+            exit 1
+          fi
+
       - name: Build leanback release APK
         run: |
+          set -euo pipefail
           ./gradlew :app:assembleLeanbackArm64_v8aRelease \
             --stacktrace \
             --no-daemon \
@@ -144,34 +183,43 @@ jobs:
         run: |
           find app/build/outputs -type f \( -name '*.apk' -o -name '*.aab' \) -print -exec ls -lh {} \; || true
 
-      - name: Verify APK signature (if apksigner available)
+      - name: Verify APK signature
         if: always()
         run: |
-          APK=$(find app/build/outputs -name '*.apk' | head -n 1)
-          if [ -n "$APK" ] && [ -x "$ANDROID_HOME/build-tools/37.0.0/apksigner" ]; then
-            "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$APK" || true
-          else
-            echo "Skip apksigner verify"
+          set -euo pipefail
+          APK=$(find app/build/outputs -name '*.apk' | head -n 1 || true)
+          if [ -z "$APK" ]; then
+            echo "No APK found to verify"
+            exit 0
           fi
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -maxdepth 2 -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)
+          if [ -z "$APKSIGNER" ]; then
+            echo "apksigner not found; skip"
+            exit 0
+          fi
+          echo "Using $APKSIGNER"
+          "$APKSIGNER" verify --verbose --print-certs "$APK" || true
 
       - name: Prepare artifact folder
         if: success()
         run: |
+          set -euo pipefail
+          rm -rf dist
           mkdir -p dist
-          APK=$(find app/build/outputs -name '*.apk' | head -n 1)
+          APK=$(find app/build/outputs -name '*.apk' | head -n 1 || true)
           if [ -z "$APK" ]; then
             echo "No APK found"
             exit 1
           fi
           cp -v "$APK" "dist/leanback-${{ steps.ver.outputs.name }}-arm64.apk"
           ls -lh dist
-          sha256sum dist/* | tee dist/SHA256SUMS.txt
+          (cd dist && sha256sum * | tee SHA256SUMS.txt)
 
       - name: Upload APK artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: leanback-6.0.0-test-apk
+          name: leanback-${{ steps.ver.outputs.name }}-test-apk
           path: dist/*
           if-no-files-found: error
           retention-days: 30
