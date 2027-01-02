@@ -6,8 +6,10 @@
     android:background="@drawable/selector_live"
     android:focusable="true"
     android:focusableInTouchMode="true"
-    android:gravity="center"
-    android:orientation="horizontal">
+    android:gravity="center_vertical|start"
+    android:orientation="horizontal"
+    android:paddingStart="12dp"
+    android:paddingEnd="12dp">
 
     <com.google.android.material.textview.MaterialTextView
         android:id="@+id/number"
@@ -29,8 +31,10 @@
 
     <com.google.android.material.textview.MaterialTextView
         android:id="@+id/name"
-        android:layout_width="wrap_content"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:gravity="start|center_vertical"
         android:duplicateParentState="true"
         android:ellipsize="marquee"
         android:marqueeRepeatLimit="marquee_forever"
